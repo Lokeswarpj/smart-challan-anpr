@@ -14,8 +14,7 @@ import {
   Edit3,
   Check,
   AlertTriangle,
-  Receipt,
-  FileText
+  Receipt
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';

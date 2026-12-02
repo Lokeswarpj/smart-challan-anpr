@@ -8,7 +8,7 @@ import os
 import cv2
 import numpy as np
 from ultralytics import YOLO
-from typing import Tuple, Optional, Dict, Any, List
+from typing import Tuple, Optional, List
 
 class PlateDetector:
     def __init__(self, weights_path: Optional[str] = None):

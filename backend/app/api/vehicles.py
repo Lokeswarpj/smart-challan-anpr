@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from datetime import date, datetime
 from typing import List, Optional
 from app.db.session import get_db
-from app.db.models import Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord, Challan, AuditLog, Officer
+from app.db.models import Vehicle, AuditLog, Officer
 from app.schemas.vehicle import (
     VehicleDetailResponse, DocumentsWrapper, RCDocument,
     InsuranceDocument, PUCDocument, RoadTaxDocument, ChallanSummary

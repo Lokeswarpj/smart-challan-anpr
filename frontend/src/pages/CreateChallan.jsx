@@ -8,8 +8,6 @@ import {
   ShieldCheck,
   AlertTriangle,
   Lock,
-  Plus,
-  Trash2,
   CheckSquare,
   Square,
   Info,
