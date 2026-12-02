@@ -310,10 +310,12 @@ def correct_positional_errors(text: str) -> str:
         elif c0 in ['F', 'E', 'I'] and c1 == 'K':
             chars[0], chars[1] = 'K', 'A'
         else:
-            match, score, _ = process.extractOne(state_candidate, INDIAN_STATE_CODES, scorer=fuzz.ratio)
-            if score >= 50:
-                chars[0] = match[0]
-                chars[1] = match[1]
+            # Never blindly fuzz-guess a 2-letter state code when a digit is present (e.g. 'P6' -> 'AP' hallucination)
+            if not any(ch.isdigit() for ch in state_candidate):
+                match, score, _ = process.extractOne(state_candidate, INDIAN_STATE_CODES, scorer=fuzz.ratio)
+                if score >= 50:
+                    chars[0] = match[0]
+                    chars[1] = match[1]
 
     # Special state resolution:
     # - Ladakh (LA) only has districts 01 and 02 -> LA20 is optical misread for KA (Karnataka).
@@ -504,7 +506,7 @@ def fuzzy_match_against_database(candidate: str, known_plates: List[str], max_di
     result = process.extractOne(candidate, known_plates, scorer=fuzz.ratio)
     if result:
         match, score, _ = result
-        if score >= 82:
+        if score >= 88 and candidate[:2] == match[:2]:
             # Strict trailing digits safety: extract whatever trailing digits exist in candidate
             cand_nums = re.findall(r'\d+', candidate)
             cand_digits = cand_nums[-1] if cand_nums else ''
@@ -548,14 +550,23 @@ def process_and_correct_plate(raw_ocr_text: str, known_plates: Optional[List[str
         if is_valid_plate(pruned):
             corrected = pruned
     
+    # Guard against over-mutating non-plate garbage text (e.g. ID cards/phone numbers) into a fake plate
+    # Normalize 1-to-1 optical equivalents before measuring similarity so valid fixes like KA53Z9OOO -> KA53Z9000 pass cleanly.
+    def _opt_norm(s: str) -> str:
+        tr = str.maketrans({'O': '0', 'D': '0', 'Q': '0', 'I': '1', 'L': '1', 'S': '5', 'Z': '2', 'B': '8'})
+        return s.translate(tr)
+
+    raw_similarity = fuzz.ratio(_opt_norm(cleaned), _opt_norm(corrected)) if corrected else 0.0
+    too_many_edits = raw_similarity < 72
+
     # Priority 2: Exact match with registered database vehicle
-    if known_plates and corrected in known_plates:
+    if known_plates and corrected in known_plates and not too_many_edits:
         return corrected, True, 1.0
 
     # Priority 3: Resolve optical neighbor against registered database vehicles
     # Resolves common optical character errors (M/N, Q/D/0, 71/2) to verified registered vehicles
     # while strictly enforcing identical trailing 4 digits and state.
-    if known_plates:
+    if known_plates and not too_many_edits:
         optical_match = resolve_registered_optical_neighbor(corrected, known_plates)
         if not optical_match:
             optical_match = resolve_registered_optical_neighbor(cleaned, known_plates)
@@ -564,7 +575,7 @@ def process_and_correct_plate(raw_ocr_text: str, known_plates: Optional[List[str
 
     # Priority 4: Conforms to standard Indian or Bharat series regex
     # Valid standalone plate (e.g. out-of-state or unregistered car)
-    if is_valid_plate(corrected):
+    if is_valid_plate(corrected) and not too_many_edits:
         return corrected, True, 0.95
 
     # Priority 5: If cleaned text was valid without positional modification
@@ -573,7 +584,7 @@ def process_and_correct_plate(raw_ocr_text: str, known_plates: Optional[List[str
 
     # Priority 6: Fuzzy match against registered database vehicle as error recovery
     # ONLY executed if the plate is NOT already a valid format
-    if known_plates:
+    if known_plates and not too_many_edits:
         db_match = fuzzy_match_against_database(corrected, known_plates)
         if db_match:
             return db_match, True, 0.90

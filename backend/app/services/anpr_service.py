@@ -79,6 +79,12 @@ class ANPRService:
             'HYUNDAI', 'HERO', 'TOYOTA', 'BAJAJ', 'YAMAHA', 'TVS', 'TATA', 
             'MAHINDRA', 'MOTORS', 'DEALER', 'SHOWROOM', 'SERVICE', 'AUTOMOBILES'
         }
+        DOC_REJECT_WORDS = {
+            'PRINCIPAL', 'RECEPTION', 'COLLEGE', 'INSTITUTE', 'UNIVERSITY',
+            'SCHOOL', 'TECHNOLOGY', 'ENGINEERING', 'HOSPITAL', 'DEPARTMENT',
+            'ADDRESS', 'CONTACT', 'PHONE', 'MOBILE', 'EMAIL', 'WEBSITE',
+            'HTTP', 'HTTPS', 'WWW', 'BLOOD', 'VALID', 'STUDENT', 'FACULTY'
+        }
 
         for img in preprocessed_images:
             try:
@@ -91,13 +97,39 @@ class ANPRService:
                 if not results:
                     continue
 
+                # Reject non-plate documents (ID cards, banners, phone directories):
+                # 1. Presence of document/contact keywords or 7+ digit phone numbers
+                raw_tokens = [re.sub(r'[^A-Za-z0-9]', '', t).upper() for _, t, _ in results]
+                if any(tok in DOC_REJECT_WORDS or any(w in tok for w in ('PRINCIPAL', 'RECEPTION', 'COLLEGE', 'INSTITUTE')) for tok in raw_tokens):
+                    continue
+                if any(tok.isdigit() and len(tok) >= 7 for tok in raw_tokens):
+                    continue
+                if sum(1 for tok in raw_tokens if tok.isdigit() and len(tok) >= 5) >= 2:
+                    continue
+
+                # 2. Multi-line document check: Indian plates have at most 2 horizontal lines.
+                # 3+ distinct Y-bands indicates an ID card, poster, or printed text block.
+                readable_boxes = [b for b, t, c in results if float(c) >= 0.08 and abs(b[2][1] - b[0][1]) >= 8]
+                if len(readable_boxes) >= 3:
+                    y_heights = [abs(b[2][1] - b[0][1]) for b in readable_boxes]
+                    med_bh = float(np.median(y_heights)) if y_heights else 20.0
+                    y_centers = sorted([float(b[0][1] + b[2][1]) / 2.0 for b in readable_boxes])
+                    y_clusters = 1
+                    last_y = y_centers[0]
+                    for yc in y_centers[1:]:
+                        if yc - last_y > max(12.0, med_bh * 0.65):
+                            y_clusters += 1
+                            last_y = yc
+                    if y_clusters >= 3:
+                        continue
+
                 # Filter out obvious dealer words, phone numbers, or isolated punctuation
                 valid_detections = []
                 for bbox, text, conf in results:
                     clean_piece = re.sub(r'[^A-Za-z0-9]', '', text).upper()
                     if not clean_piece or clean_piece in DISCARD_WORDS:
                         continue
-                    # Ignore pure phone numbers (7+ digits)
+                    # Ignore pure phone numbers (6+ digits)
                     if clean_piece.isdigit() and len(clean_piece) > 5:
                         continue
                     valid_detections.append((bbox, clean_piece, float(conf)))
@@ -178,6 +210,12 @@ class ANPRService:
                     for cand_text in candidates_to_test:
                         if len(cand_text) >= 7:
                             corrected, is_valid, mod = process_and_correct_plate(cand_text, known_plates)
+                            is_db_match = bool(known_plates and corrected in known_plates)
+                            if not is_valid:
+                                continue
+                            # Reject very low-confidence OCR garbage unless strongly verified
+                            if avg_conf < 0.22 and not (is_db_match and mod >= 0.98):
+                                continue
 
                             # Scoring priorities:
                             length_bonus = 1.5 if (len(corrected) == 10 or (len(corrected) == 9 and len(corrected) > 3 and corrected[2].isdigit())) else 0.0
@@ -192,7 +230,6 @@ class ANPRService:
 
                             # EARLY EXIT: Exit immediately once a pass produces a DB-matched plate (even at moderate OCR conf)
                             # or a high-confidence valid Indian/BH registration plate (9-10 chars).
-                            is_db_match = bool(known_plates and corrected in known_plates)
                             if is_valid and cmvr_bonus > 0 and len(corrected) >= 9 and (
                                 (is_db_match and avg_conf >= 0.45) or
                                 (mod == 1.0 and avg_conf >= 0.65) or
