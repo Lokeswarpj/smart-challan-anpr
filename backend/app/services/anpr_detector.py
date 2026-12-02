@@ -121,7 +121,10 @@ class PlateDetector:
             sobelx = cv2.Sobel(gray_roi, cv2.CV_16S, 1, 0, ksize=3)
             abs_sobel = cv2.convertScaleAbs(sobelx)
             
-            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3))
+            # Use a width-proportional horizontal kernel so spaced plate blocks (e.g. '22 BH 6517 A')
+            # bridge cleanly into one plate region instead of splitting off trailing characters.
+            k_w = max(15, int(bw * 0.14))
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_w, 3))
             closed = cv2.morphologyEx(abs_sobel, cv2.MORPH_CLOSE, kernel)
             _, thresh = cv2.threshold(closed, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
             
@@ -133,7 +136,7 @@ class PlateDetector:
                 cx, cy, cw, ch = cv2.boundingRect(c)
                 aspect = cw / float(ch) if ch > 0 else 0
                 area = cw * ch
-                if 1.6 <= aspect <= 5.2 and area > best_area and cw >= (bw * 0.55):
+                if 1.6 <= aspect <= 6.2 and area > best_area and cw >= (bw * 0.65):
                     best_area = area
                     best_contour_box = (cx, cy, cw, ch)
                     
@@ -145,6 +148,9 @@ class PlateDetector:
                 ry1 = max(0, sy1 + cy - margin_y)
                 rx2 = min(w, sx1 + cx + cw + margin_x)
                 ry2 = min(h, sy1 + cy + ch + margin_y)
+                # Never horizontally truncate valid characters inside YOLO's original plate box
+                rx1 = min(rx1, x1 + int(bw * 0.03))
+                rx2 = max(rx2, x2 - int(bw * 0.03))
                 return (rx1, ry1, rx2, ry2)
         except Exception:
             pass
