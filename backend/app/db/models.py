@@ -33,6 +33,18 @@ class Vehicle(Base):
     registered_rto = Column(String(100), nullable=False)
     color = Column(String(30), default="White")
     
+    @property
+    def vehicle_category(self) -> str:
+        """Normalized category: '2W', '4W', '3W', or 'COMMERCIAL'"""
+        vc = (self.vehicle_class or "").lower()
+        if any(k in vc for k in ["motorcycle", "two-wheeler", "scooter", "bike", "2-wheeler", "moped"]):
+            return "2W"
+        elif any(k in vc for k in ["auto", "three-wheeler", "3-wheeler", "rickshaw"]):
+            return "3W"
+        elif any(k in vc for k in ["commercial goods", "hgv", "hmv", "truck", "bus", "lorry", "heavy"]):
+            return "COMMERCIAL"
+        return "4W"
+    
     # Relationships to compliance documents
     rc_record = relationship("RCRecord", back_populates="vehicle", uselist=False, cascade="all, delete-orphan")
     insurance_record = relationship("InsuranceRecord", back_populates="vehicle", uselist=False, cascade="all, delete-orphan")

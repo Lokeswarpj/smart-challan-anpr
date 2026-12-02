@@ -12,7 +12,10 @@ import {
   RefreshCw,
   Cpu,
   Edit3,
-  Check
+  Check,
+  AlertTriangle,
+  Receipt,
+  FileText
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';
@@ -355,14 +358,75 @@ export default function ANPRScanner() {
                   </div>
                 )}
 
-                <Button
-                  onClick={() => navigate(`/vehicle-verification?reg=${(editablePlate || result.registration_number).trim().toUpperCase()}`)}
-                  variant="accent"
-                  size="md"
-                  className="w-full font-black text-sm"
-                >
-                  OPEN COMPLETE VERIFICATION <ArrowRight className="w-4 h-4 ml-1" />
-                </Button>
+                {/* Live Database Audit Summary */}
+                {result.vehicle && (
+                  <div className="mb-4 p-3 bg-black/60 border border-accent/30 space-y-2 text-left">
+                    <div className="flex items-center justify-between">
+                      <span className="font-heading text-xs font-bold text-accent uppercase">
+                        {result.vehicle.maker_model || 'REGISTERED VEHICLE'}
+                      </span>
+                      <span className="px-1.5 py-0.2 text-[9px] font-mono font-bold bg-accent text-primary uppercase">
+                        {result.vehicle.vehicle_category || (result.vehicle.vehicle_class?.toLowerCase().includes('motorcycle') ? '2W' : '4W')}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] font-mono text-sage flex items-center justify-between">
+                      <span>Owner: {result.vehicle.owner_name}</span>
+                      <span>{result.vehicle.registered_rto}</span>
+                    </div>
+
+                    {/* Expired Document Alert Badge */}
+                    {(() => {
+                      const docs = result.vehicle.documents;
+                      const expiredList = [];
+                      if (docs?.insurance?.status === 'expired') expiredList.push('Insurance');
+                      if (docs?.puc?.status === 'expired') expiredList.push('PUC');
+                      if (docs?.rc?.status === 'expired') expiredList.push('RC');
+                      if (docs?.road_tax?.status === 'pending') expiredList.push('Road Tax');
+
+                      if (expiredList.length > 0) {
+                        return (
+                          <div className="pt-2 border-t border-accent/20 flex items-center gap-1.5 text-red-400 text-xs font-bold font-mono">
+                            <AlertTriangle className="w-4 h-4 flex-shrink-0 text-red-400" />
+                            <span>{expiredList.length} EXPIRED DOC(S): {expiredList.join(', ')}</span>
+                          </div>
+                        );
+                      } else {
+                        return (
+                          <div className="pt-2 border-t border-accent/20 flex items-center gap-1.5 text-emerald-400 text-xs font-bold font-mono">
+                            <ShieldCheck className="w-4 h-4 flex-shrink-0 text-emerald-400" />
+                            <span>ALL 4 RTO DOCUMENTS COMPLIANT</span>
+                          </div>
+                        );
+                      }
+                    })()}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <Button
+                    onClick={() => {
+                      const clean = (editablePlate || result.registration_number).trim().toUpperCase();
+                      navigate(`/challans/new?reg=${clean}`);
+                    }}
+                    variant="accent"
+                    size="md"
+                    className="w-full font-black text-sm shadow-brutal-sm flex items-center justify-center gap-1.5"
+                  >
+                    <Receipt className="w-4 h-4" />
+                    <span>ISSUE CHALLAN (AUTO-LOAD VIOLATIONS)</span>
+                    <ArrowRight className="w-4 h-4 ml-0.5" />
+                  </Button>
+
+                  <Button
+                    onClick={() => navigate(`/vehicle-verification?reg=${(editablePlate || result.registration_number).trim().toUpperCase()}`)}
+                    variant="outline"
+                    size="sm"
+                    className="w-full font-bold text-xs bg-black/40 text-sage hover:text-white border-gray-700"
+                  >
+                    <span>VIEW FULL VEHICLE PROFILE</span>
+                  </Button>
+                </div>
               </div>
             ) : result.is_network_error ? (
               <div className="bg-white dark:bg-surface border-2 border-warning shadow-brutal p-6 relative overflow-hidden">

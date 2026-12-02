@@ -13,8 +13,23 @@ from app.schemas.challan import (
 )
 from app.api.dependencies import get_current_officer
 from app.services.pdf_generator import generate_challan_pdf
+from app.services.violation_catalog import VIOLATION_CATALOG, get_violations_for_vehicle
 
 router = APIRouter(prefix="/challans", tags=["Digital Challans"])
+
+@router.get("/violations")
+def get_violations(
+    category: Optional[str] = Query(None, description="2W, 4W, 3W, COMMERCIAL, or ALL")
+):
+    """
+    Returns statutory CMVR violation catalog categorized into:
+    - 'document': automated database-audited document violations
+    - 'roadside': officer-observed on-spot traffic violations
+    Optionally filtered by vehicle category (2W, 4W, 3W, COMMERCIAL).
+    """
+    if category:
+        return get_violations_for_vehicle(category)
+    return VIOLATION_CATALOG
 
 def build_challan_response(c: Challan) -> ChallanResponse:
     owner_name = c.vehicle.owner_name if c.vehicle else "N/A"

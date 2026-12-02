@@ -1,5 +1,5 @@
 import apiClient from './apiClient';
-import { MOCK_CHALLANS } from '../mocks/challans';
+import { MOCK_CHALLANS, VIOLATION_TYPES } from '../mocks/challans';
 import { MOCK_VEHICLES } from '../mocks/vehicles';
 
 // Keep track of dynamically added challans in session memory
@@ -12,6 +12,20 @@ export const challanService = {
       return response.data;
     } catch (err) {
       return activeChallans.slice(0, limit);
+    }
+  },
+
+  async getViolations(category = null) {
+    try {
+      const url = category ? `/challans/violations?category=${category}` : '/challans/violations';
+      const response = await apiClient.get(url);
+      return response.data;
+    } catch {
+      return VIOLATION_TYPES.filter((v) => {
+        if (!category) return true;
+        const app = v.applicable_to || ['ALL'];
+        return app.includes('ALL') || app.includes(category.toUpperCase());
+      });
     }
   },
 

@@ -153,7 +153,9 @@ class ANPRService:
                                 clean = raw_c[st_idx:]
                                 break
 
-                        if any(clean.startswith(st) for st in INDIAN_STATE_CODES):
+                        is_state = any(clean.startswith(st) for st in INDIAN_STATE_CODES)
+                        is_bh = bool(re.search(r'^[0-9OIZ]{2}(?:BH|8H)', clean))
+                        if is_state or is_bh:
                             if conf_val > prefix_conf:
                                 prefix_c = clean
                                 prefix_conf = conf_val
@@ -231,6 +233,14 @@ class ANPRService:
             single_crop, single_bbox, single_conf = self.detector.detect_plate(image)
             if single_crop is not None:
                 candidates = [(single_crop, single_bbox, single_conf)]
+
+        # Robust Fallback: If image itself is already a cropped license plate or tight viewport,
+        # add full image as a fallback candidate so OCR always has direct visibility
+        img_aspect = orig_w / float(orig_h) if orig_h > 0 else 1.0
+        if not candidates:
+            candidates = [(image, (0, 0, orig_w, orig_h), 0.70)]
+        elif img_aspect >= 1.6 and len(candidates) < 2:
+            candidates.append((image, (0, 0, orig_w, orig_h), 0.65))
 
         t_det = (time.perf_counter() - t1) * 1000
         telemetry_stages.append({

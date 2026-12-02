@@ -11,7 +11,11 @@ import {
   Plus,
   Trash2,
   CheckSquare,
-  Square
+  Square,
+  Info,
+  Car,
+  Bike,
+  Truck
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';
@@ -22,22 +26,53 @@ import { vehicleService } from '../services/vehicleService';
 import { useAuth } from '../context/AuthContext';
 
 /**
+ * Normalizes vehicle class into one of: '2W', '4W', '3W', 'COMMERCIAL'
+ */
+export function getNormalizedCategory(vehicle) {
+  if (!vehicle) return '4W';
+  if (vehicle.vehicle_category) return vehicle.vehicle_category.toUpperCase();
+  const vc = (vehicle.vehicle_class || '').toLowerCase();
+  if (vc.includes('motorcycle') || vc.includes('two-wheeler') || vc.includes('scooter') || vc.includes('bike') || vc.includes('2-wheeler')) {
+    return '2W';
+  }
+  if (vc.includes('auto') || vc.includes('three-wheeler') || vc.includes('3-wheeler') || vc.includes('rickshaw')) {
+    return '3W';
+  }
+  if (vc.includes('commercial goods') || vc.includes('hgv') || vc.includes('hmv') || vc.includes('truck') || vc.includes('bus') || vc.includes('heavy')) {
+    return 'COMMERCIAL';
+  }
+  return '4W';
+}
+
+/**
  * Evaluates whether a given violation can legally be issued against a vehicle
- * based on its real-time central RTO document records.
+ * based on vehicle type and real-time central RTO document records.
  */
 function getViolationEligibility(violation, vehicle) {
-  if (!vehicle || !vehicle.documents || !violation) {
+  if (!vehicle || !violation) {
     return { allowed: true, reason: null };
   }
 
-  // Moving traffic violations (speeding, seatbelt, signal jumping) can be issued
-  // by an officer regardless of vehicle document validity.
-  if (violation.category === 'moving') {
+  const category = getNormalizedCategory(vehicle);
+  const applicable = violation.applicable_to || ['ALL'];
+
+  // Check vehicle type applicability
+  if (!applicable.includes('ALL') && !applicable.includes(category)) {
+    return {
+      allowed: false,
+      reason: `Violation '${violation.title}' is not applicable to ${category} vehicles.`
+    };
+  }
+
+  // Roadside violations (observed on duty) are allowed if applicable to vehicle type
+  if (violation.type === 'roadside' || violation.category === 'moving') {
     return { allowed: true, reason: null };
   }
 
   // Statutory document violations are strictly checked against registry status
-  if (violation.category === 'statutory') {
+  if (violation.type === 'document' || violation.category === 'statutory') {
+    if (!vehicle.documents) return { allowed: true, reason: null };
+
     // 1. PUC Certificate
     if (violation.code === 'VIO-PUC-EXP' || violation.documentKey === 'puc') {
       const puc = vehicle.documents.puc;
@@ -102,6 +137,8 @@ export default function CreateChallan() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const vehicleCategory = getNormalizedCategory(vehicle);
+
   // Selected violation objects
   const selectedViolations = VIOLATION_TYPES.filter((v) =>
     selectedViolationCodes.includes(v.code)
@@ -120,7 +157,18 @@ export default function CreateChallan() {
     vehicle.documents.road_tax?.status === 'paid'
   );
 
-  // Handle vehicle lookup and auto-select appropriate violation(s)
+  // Collect all expired documents for the loaded vehicle
+  const getDetectedExpiredCodes = (v) => {
+    if (!v || !v.documents) return [];
+    const expired = [];
+    if (v.documents.insurance?.status === 'expired') expired.push('VIO-INS-EXP');
+    if (v.documents.puc?.status === 'expired') expired.push('VIO-PUC-EXP');
+    if (v.documents.rc?.status === 'expired') expired.push('VIO-RC-EXP');
+    if (v.documents.road_tax?.status === 'pending') expired.push('VIO-TAX-PENDING');
+    return expired;
+  };
+
+  // Handle vehicle lookup and auto-load expired document violations
   const fetchVehicleAndAudit = async (plateNumber, requestedCodes = []) => {
     const clean = (plateNumber || '').replace(/[\s-]/g, '').toUpperCase();
     if (!clean) return;
@@ -133,35 +181,25 @@ export default function CreateChallan() {
         setOwnerName(v.owner_name);
       }
 
-      // If specific violations were requested from URL (single or comma-separated)
-      let initialCodes = [];
+      // 1. AUTOMATICALLY detect ALL expired/pending document violations in a single step
+      const autoExpiredCodes = getDetectedExpiredCodes(v);
+
+      // 2. Combine with any specific violations requested via URL
+      const combinedCodes = [...autoExpiredCodes];
       if (requestedCodes && requestedCodes.length > 0) {
         requestedCodes.forEach((code) => {
           const targetVio = VIOLATION_TYPES.find((item) => item.code === code);
           if (targetVio) {
             const elig = getViolationEligibility(targetVio, v);
-            if (elig.allowed) {
-              initialCodes.push(code);
+            if (elig.allowed && !combinedCodes.includes(code)) {
+              combinedCodes.push(code);
             }
           }
         });
       }
 
-      // If no valid requested codes from URL, auto-detect eligible expired documents
-      if (initialCodes.length === 0 && v && v.documents) {
-        if (v.documents.puc?.status === 'expired') initialCodes.push('VIO-PUC-EXP');
-        if (v.documents.insurance?.status === 'expired') initialCodes.push('VIO-INS-EXP');
-        if (v.documents.rc?.status === 'expired') initialCodes.push('VIO-RC-EXP');
-        if (v.documents.road_tax?.status === 'pending') initialCodes.push('VIO-TAX-PENDING');
-
-        // If completely compliant, pre-select the first moving violation
-        if (initialCodes.length === 0) {
-          const firstMoving = VIOLATION_TYPES.find((item) => item.category === 'moving');
-          if (firstMoving) initialCodes.push(firstMoving.code);
-        }
-      }
-
-      setSelectedViolationCodes(initialCodes);
+      // Auto-populate the selected list with the detected violations
+      setSelectedViolationCodes(combinedCodes);
     } catch {
       setVehicle(null);
     } finally {
@@ -179,8 +217,7 @@ export default function CreateChallan() {
       setRegistrationNumber(reg);
       fetchVehicleAndAudit(reg, requested);
     } else {
-      // Default to first moving violation if no vehicle is loaded yet
-      setSelectedViolationCodes(['VIO-SIGNAL-JUMP']);
+      setSelectedViolationCodes([]);
     }
   }, [location.search]);
 
@@ -213,13 +250,7 @@ export default function CreateChallan() {
   };
 
   const handleSelectAllExpired = () => {
-    if (!vehicle || !vehicle.documents) return;
-    const expired = [];
-    if (vehicle.documents.puc?.status === 'expired') expired.push('VIO-PUC-EXP');
-    if (vehicle.documents.insurance?.status === 'expired') expired.push('VIO-INS-EXP');
-    if (vehicle.documents.rc?.status === 'expired') expired.push('VIO-RC-EXP');
-    if (vehicle.documents.road_tax?.status === 'pending') expired.push('VIO-TAX-PENDING');
-
+    const expired = getDetectedExpiredCodes(vehicle);
     setSelectedViolationCodes((prev) => Array.from(new Set([...prev, ...expired])));
   };
 
@@ -277,8 +308,30 @@ export default function CreateChallan() {
     }
   };
 
-  const movingViolations = VIOLATION_TYPES.filter((v) => v.category === 'moving');
-  const statutoryViolations = VIOLATION_TYPES.filter((v) => v.category === 'statutory');
+  // Group 1: Automated Document Violations (type === 'document' or category === 'statutory')
+  const documentViolations = VIOLATION_TYPES.filter(
+    (v) => v.type === 'document' || v.category === 'statutory'
+  );
+
+  // Group 2: Roadside Violations (type === 'roadside' or category === 'moving')
+  // Dynamically filtered based on vehicle category!
+  const roadsideViolations = VIOLATION_TYPES.filter((v) => {
+    if (v.type !== 'roadside' && v.category !== 'moving') return false;
+    if (!vehicle) return true; // Show all when no vehicle is loaded yet
+    const applicable = v.applicable_to || ['ALL'];
+    return applicable.includes('ALL') || applicable.includes(vehicleCategory);
+  });
+
+  // Collect violations hidden due to vehicle class filter (for officer transparency)
+  const hiddenViolations = vehicle
+    ? VIOLATION_TYPES.filter((v) => {
+        if (v.type !== 'roadside' && v.category !== 'moving') return false;
+        const applicable = v.applicable_to || ['ALL'];
+        return !applicable.includes('ALL') && !applicable.includes(vehicleCategory);
+      })
+    : [];
+
+  const detectedExpiredList = getDetectedExpiredCodes(vehicle);
 
   return (
     <div className="space-y-8 max-w-4xl mx-auto">
@@ -288,7 +341,7 @@ export default function CreateChallan() {
         </Link>
         <PageHeader
           title="ISSUE DIGITAL CHALLAN"
-          subtitle="Generate an enforceable statutory traffic fine with multi-offense support and embedded payment QR code."
+          subtitle="Generate an enforceable statutory traffic fine with automated database document audit and vehicle-specific roadside violation rules."
         />
       </div>
 
@@ -306,19 +359,68 @@ export default function CreateChallan() {
         </div>
       )}
 
+      {/* Vehicle Type & Classification Header Banner */}
+      {vehicle && (
+        <div className="p-4 bg-white dark:bg-surface border-2 border-primary shadow-brutal-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-accent text-primary border border-primary font-black">
+              {vehicleCategory === '2W' && <Bike className="w-6 h-6" />}
+              {vehicleCategory === '4W' && <Car className="w-6 h-6" />}
+              {vehicleCategory === '3W' && <span className="font-mono text-sm font-black">3W</span>}
+              {vehicleCategory === 'COMMERCIAL' && <Truck className="w-6 h-6" />}
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-heading text-sm font-black text-primary dark:text-white uppercase tracking-wider">
+                  {vehicle.maker_model}
+                </span>
+                <span className="px-2 py-0.5 text-[11px] font-mono font-bold bg-primary text-accent border border-primary uppercase">
+                  {vehicleCategory === '2W' && '🏍️ TWO-WHEELER (2W)'}
+                  {vehicleCategory === '4W' && '🚗 FOUR-WHEELER (4W)'}
+                  {vehicleCategory === '3W' && '🛺 THREE-WHEELER (3W)'}
+                  {vehicleCategory === 'COMMERCIAL' && '🚛 COMMERCIAL VEHICLE'}
+                </span>
+                <span className="px-2 py-0.5 text-[10px] font-mono bg-gray-100 dark:bg-gray-800 text-secondary dark:text-gray-300 border border-gray-300 dark:border-gray-700">
+                  {vehicle.vehicle_class}
+                </span>
+              </div>
+              <div className="text-xs font-mono text-secondary dark:text-gray-400 mt-1 flex items-center gap-2">
+                <span>RTO: {vehicle.registered_rto}</span>
+                <span>•</span>
+                <span>Fuel: {vehicle.fuel_type}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex-shrink-0">
+            {detectedExpiredList.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-100 dark:bg-red-950/70 text-danger border-2 border-danger font-mono text-xs font-black">
+                <AlertTriangle className="w-4 h-4" />
+                <span>{detectedExpiredList.length} DOC VIOLATION{detectedExpiredList.length > 1 ? 'S' : ''} AUTO-LOADED</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border-2 border-emerald-600 font-mono text-xs font-bold">
+                <ShieldCheck className="w-4 h-4" />
+                <span>ALL 4 DOCUMENTS COMPLIANT</span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Real-time RTO Document Audit Status Banners */}
       {vehicle && isAllDocumentsCompliant && (
         <div className="p-4 bg-emerald-50 dark:bg-[#0e2417] border-2 border-emerald-600 dark:border-emerald-500 shadow-brutal-sm flex items-start gap-3">
           <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 flex-shrink-0" />
           <div className="space-y-1">
             <div className="font-heading text-sm font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-              <span>VEHICLE DOCUMENTS ARE 100% COMPLIANT (CLEAN AUDIT)</span>
+              <span>ALL VEHICLE DOCUMENTS ARE 100% COMPLIANT (CLEAN AUDIT)</span>
               <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-200 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-600 dark:border-emerald-500 font-bold">
                 CENTRAL RTO VERIFIED
               </span>
             </div>
             <p className="text-xs font-sans text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
-              Central RTO records verify that Registration (RC), Insurance, Pollution (PUC), and Road Tax for <strong className="font-mono text-emerald-900 dark:text-emerald-200">{registrationNumber}</strong> are all active and up to date. Document non-compliance fines are <strong>strictly locked</strong>. You may select one or more on-road moving violations observed on duty.
+              Central RTO records verify that Registration (RC), Insurance, Pollution (PUC), and Road Tax for <strong className="font-mono text-emerald-900 dark:text-emerald-200">{registrationNumber}</strong> are all active and up to date. Document non-compliance fines are <strong>strictly locked</strong> to protect against wrongful citations. You may select any observed roadside traffic violations below.
             </p>
           </div>
         </div>
@@ -329,35 +431,47 @@ export default function CreateChallan() {
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" />
             <div className="space-y-1">
-              <div className="font-heading text-sm font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">
-                STATUTORY DOCUMENT NON-COMPLIANCE DETECTED
+              <div className="font-heading text-sm font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300 flex items-center gap-2">
+                <span>{detectedExpiredList.length} STATUTORY DOCUMENT VIOLATION{detectedExpiredList.length > 1 ? 'S' : ''} DETECTED</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-600 dark:border-amber-400 font-bold">
+                  AUTO-ADDED TO CHALLAN
+                </span>
               </div>
               <p className="text-xs font-sans text-amber-800 dark:text-amber-300/90 leading-relaxed">
-                Central RTO records indicate expired or pending statutory documents for vehicle <strong className="font-mono">{registrationNumber}</strong>. You can check multiple non-compliance offenses below to issue a single combined challan.
+                Central RTO records indicate expired statutory documents for vehicle <strong className="font-mono">{registrationNumber}</strong>. These expired offenses have been <strong>automatically selected in a single step</strong> below. You can also select any roadside traffic violations observed on duty.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleSelectAllExpired}
-            className="px-3 py-1 text-xs font-mono font-bold bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-600 dark:border-amber-400 hover:bg-amber-300 transition-colors shadow-brutal-sm flex-shrink-0"
-          >
-            SELECT ALL EXPIRED
-          </button>
+          {detectedExpiredList.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSelectAllExpired}
+              className="px-3 py-1.5 text-xs font-mono font-black bg-accent text-primary border-2 border-primary hover:bg-yellow-300 transition-colors shadow-brutal-sm flex-shrink-0 whitespace-nowrap"
+            >
+              RE-SELECT ALL EXPIRED ({detectedExpiredList.length})
+            </button>
+          )}
         </div>
       )}
 
       <form onSubmit={handleSubmit} className="bg-white dark:bg-surface border-2 border-primary shadow-brutal p-8 space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Input
-            label="Vehicle Registration Number"
-            placeholder="e.g. KA05NB3321"
-            value={registrationNumber}
-            onChange={(e) => setRegistrationNumber(e.target.value.toUpperCase())}
-            onBlur={handlePlateBlur}
-            className="font-mono font-bold tracking-wider"
-            required
-          />
+          <div>
+            <Input
+              label="Vehicle Registration Number"
+              placeholder="e.g. KA05NB3321"
+              value={registrationNumber}
+              onChange={(e) => setRegistrationNumber(e.target.value.toUpperCase())}
+              onBlur={handlePlateBlur}
+              className="font-mono font-bold tracking-wider"
+              required
+            />
+            {lookupLoading && (
+              <span className="text-[11px] font-mono text-secondary animate-pulse mt-1 block">
+                Auditing Central RTO database records...
+              </span>
+            )}
+          </div>
 
           <Input
             label="Registered Owner Name"
@@ -368,18 +482,18 @@ export default function CreateChallan() {
         </div>
 
         {/* Multi-Violation Selection Container */}
-        <div className="space-y-4">
+        <div className="space-y-6">
           <div className="flex items-center justify-between pb-2 border-b border-primary/20">
             <div>
               <label className="text-sm font-heading font-black uppercase tracking-wider text-primary dark:text-white block">
-                VIOLATION OFFENSES (SELECT ONE OR MULTIPLE)
+                VIOLATION CITATIONS (MULTI-OFFENSE SUPPORT)
               </label>
               <span className="text-xs text-secondary dark:text-gray-400 font-sans">
-                Select all applicable moving or statutory offenses to generate a single consolidated challan.
+                Type 1 (Automated document violations) are audited from the database; Type 2 (Roadside violations) are filtered by vehicle class.
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="px-2.5 py-1 text-xs font-mono font-bold bg-accent text-primary border border-primary shadow-brutal-sm">
+              <span className="px-2.5 py-1 text-xs font-mono font-black bg-accent text-primary border border-primary shadow-brutal-sm">
                 {selectedViolationCodes.length} SELECTED
               </span>
               {selectedViolationCodes.length > 0 && (
@@ -403,8 +517,8 @@ export default function CreateChallan() {
                 </span>
                 <span className="text-sm font-bold text-primary dark:text-white">
                   {selectedViolationCodes.length === 0
-                    ? 'No violations selected yet. Check boxes below.'
-                    : `${selectedViolationCodes.length} Offense${selectedViolationCodes.length > 1 ? 's' : ''} Combined`}
+                    ? 'No violations selected yet. Check offenses below.'
+                    : `${selectedViolationCodes.length} Offense${selectedViolationCodes.length > 1 ? 's' : ''} Combined in Single Challan`}
                 </span>
               </div>
               <div className="text-right">
@@ -423,6 +537,9 @@ export default function CreateChallan() {
                     key={v.code}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono font-bold bg-white dark:bg-surface border border-primary shadow-brutal-sm"
                   >
+                    <span className="text-[10px] px-1 bg-primary text-accent font-mono font-bold">
+                      {v.type === 'document' || v.category === 'statutory' ? 'DOC' : 'ROAD'}
+                    </span>
                     <span className="text-primary dark:text-white">{v.title}</span>
                     <span className="text-danger font-black">₹{v.fine}</span>
                     <button
@@ -439,23 +556,48 @@ export default function CreateChallan() {
             )}
           </div>
 
-          {/* Group 1: Statutory Document Offenses */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-xs font-mono font-black uppercase text-secondary dark:text-gray-300 tracking-wider">
-                ─── STATUTORY DOCUMENT OFFENSES (CENTRAL RTO AUDITED) ───
-              </span>
-              {lookupLoading && (
-                <span className="text-[10px] font-mono text-secondary animate-pulse">
-                  Auditing RTO registry...
-                </span>
+          {/* ================================================================= */}
+          {/* SECTION 1: AUTOMATED DOCUMENT VIOLATIONS (DATABASE-AUDITED) */}
+          {/* ================================================================= */}
+          <div className="space-y-3 p-4 bg-gray-50 dark:bg-surface-dark border-2 border-primary">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-primary/20">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 text-xs font-mono font-black bg-primary text-accent">
+                    TYPE 1
+                  </span>
+                  <span className="font-heading text-sm font-black text-primary dark:text-white uppercase tracking-wider">
+                    AUTOMATED DOCUMENT VIOLATIONS (DATABASE-AUDITED)
+                  </span>
+                </div>
+                <p className="text-xs text-secondary dark:text-gray-400 font-sans mt-0.5">
+                  Audited directly from Central RTO records. Expired documents are automatically pre-selected in 1 click. Valid records are locked to prevent wrongful fines.
+                </p>
+              </div>
+
+              {detectedExpiredList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllExpired}
+                  className="px-2.5 py-1 text-[11px] font-mono font-bold bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-600 hover:bg-amber-300 transition-colors shadow-brutal-sm self-start sm:self-auto"
+                >
+                  ✓ RE-ADD ALL EXPIRED
+                </button>
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {statutoryViolations.map((v) => {
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              {documentViolations.map((v) => {
                 const elig = getViolationEligibility(v, vehicle);
                 const isChecked = selectedViolationCodes.includes(v.code);
+                const isExpired = vehicle && !elig.allowed ? false : (
+                  vehicle && elig.allowed && (
+                    (v.documentKey === 'insurance' && vehicle.documents?.insurance?.status === 'expired') ||
+                    (v.documentKey === 'puc' && vehicle.documents?.puc?.status === 'expired') ||
+                    (v.documentKey === 'rc' && vehicle.documents?.rc?.status === 'expired') ||
+                    (v.documentKey === 'road_tax' && vehicle.documents?.road_tax?.status === 'pending')
+                  )
+                );
 
                 return (
                   <div
@@ -463,7 +605,7 @@ export default function CreateChallan() {
                     onClick={() => elig.allowed && toggleViolation(v.code)}
                     className={`p-3.5 border-2 transition-all flex items-start justify-between gap-3 ${
                       !elig.allowed
-                        ? 'opacity-50 bg-gray-100 dark:bg-gray-800/40 border-gray-300 dark:border-gray-700 cursor-not-allowed'
+                        ? 'opacity-55 bg-gray-100 dark:bg-gray-800/40 border-gray-300 dark:border-gray-700 cursor-not-allowed'
                         : isChecked
                         ? 'bg-amber-50 dark:bg-amber-950/40 border-primary dark:border-accent shadow-brutal-sm cursor-pointer'
                         : 'bg-white dark:bg-surface border-primary/40 hover:border-primary cursor-pointer'
@@ -472,7 +614,7 @@ export default function CreateChallan() {
                     <div className="flex items-start gap-2.5">
                       <div className="mt-0.5">
                         {!elig.allowed ? (
-                          <Lock className="w-4 h-4 text-gray-400" />
+                          <Lock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         ) : isChecked ? (
                           <CheckSquare className="w-4 h-4 text-primary dark:text-accent" />
                         ) : (
@@ -486,14 +628,18 @@ export default function CreateChallan() {
                         <div className="text-[10px] font-mono text-secondary dark:text-gray-400 mt-0.5">
                           {v.section}
                         </div>
+
+                        {/* Status Badges */}
                         {!elig.allowed && (
-                          <span className="inline-block mt-1 text-[9px] font-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/60 px-1.5 py-0.5 border border-emerald-400">
+                          <span className="inline-flex items-center gap-1 mt-1 text-[9px] font-mono font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/60 px-1.5 py-0.5 border border-emerald-500">
+                            <ShieldCheck className="w-3 h-3" />
                             VALID IN RTO — LOCKED
                           </span>
                         )}
-                        {elig.allowed && vehicle && (
-                          <span className="inline-block mt-1 text-[9px] font-mono font-bold text-danger bg-red-100 dark:bg-red-950/60 px-1.5 py-0.5 border border-danger">
-                            NON-COMPLIANT IN RTO
+                        {isExpired && (
+                          <span className="inline-flex items-center gap-1 mt-1 text-[9px] font-mono font-black text-danger bg-red-100 dark:bg-red-950/60 px-1.5 py-0.5 border border-danger">
+                            <AlertTriangle className="w-3 h-3" />
+                            EXPIRED IN RTO (AUTO-LOADED)
                           </span>
                         )}
                       </div>
@@ -510,15 +656,58 @@ export default function CreateChallan() {
             </div>
           </div>
 
-          {/* Group 2: On-Road Moving Offenses */}
-          <div className="space-y-2 pt-2">
-            <span className="text-xs font-mono font-black uppercase text-secondary dark:text-gray-300 tracking-wider">
-              ─── ON-ROAD MOVING OFFENSES (WITNESSED IN TRAFFIC) ───
-            </span>
+          {/* ================================================================= */}
+          {/* SECTION 2: OFFICER-OBSERVED ROADSIDE VIOLATIONS */}
+          {/* ================================================================= */}
+          <div className="space-y-3 p-4 bg-white dark:bg-surface border-2 border-primary shadow-brutal-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-primary/20">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 text-xs font-mono font-black bg-accent text-primary">
+                    TYPE 2
+                  </span>
+                  <span className="font-heading text-sm font-black text-primary dark:text-white uppercase tracking-wider">
+                    ON-SPOT ROADSIDE VIOLATIONS (OFFICER-OBSERVED)
+                  </span>
+                </div>
+                <p className="text-xs text-secondary dark:text-gray-400 font-sans mt-0.5">
+                  Physical infractions observed in traffic. Select one or more offenses to combine with document penalties.
+                </p>
+              </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {movingViolations.map((v) => {
+              {vehicle && (
+                <div className="text-right">
+                  <span className="text-[10px] font-mono font-bold bg-primary text-white dark:bg-gray-800 px-2 py-0.5 border border-primary">
+                    FILTERED FOR: {vehicleCategory} ({vehicleCategory === '2W' ? 'TWO-WHEELER' : 'FOUR-WHEELER / CAR'})
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Informational notification about vehicle-specific rule filtering */}
+            {vehicle && hiddenViolations.length > 0 && (
+              <div className="p-2.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-400 dark:border-blue-700 text-blue-900 dark:text-blue-200 text-xs font-sans flex items-center gap-2">
+                <Info className="w-4 h-4 flex-shrink-0 text-blue-600 dark:text-blue-400" />
+                <span>
+                  <strong>Vehicle Specific Filtering Active: </strong>
+                  {vehicleCategory === '2W' ? (
+                    <span>
+                      "No Seatbelt" and "Tinted Windows" are hidden because this vehicle is a <strong>Two-Wheeler (2W)</strong>.
+                    </span>
+                  ) : (
+                    <span>
+                      "No Helmet" and "Triple Riding" are hidden because this vehicle is a <strong>{vehicleCategory}</strong>.
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              {roadsideViolations.map((v) => {
                 const isChecked = selectedViolationCodes.includes(v.code);
+                const is2WOnly = v.applicable_to?.includes('2W') && !v.applicable_to?.includes('ALL');
+                const is4WOnly = v.applicable_to?.includes('4W') && !v.applicable_to?.includes('ALL');
 
                 return (
                   <div
@@ -545,9 +734,23 @@ export default function CreateChallan() {
                         <div className="text-[10px] font-mono text-secondary dark:text-gray-400 mt-0.5">
                           {v.section}
                         </div>
-                        <span className="inline-block mt-1 text-[9px] font-mono font-bold text-secondary dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 border border-gray-300 dark:border-gray-700">
-                          ROAD TRAFFIC
-                        </span>
+
+                        {/* Applicability badges */}
+                        <div className="flex items-center gap-1.5 mt-1">
+                          {is2WOnly && (
+                            <span className="text-[9px] font-mono font-bold text-primary bg-accent px-1.5 py-0.2 border border-primary">
+                              2-WHEELER ONLY
+                            </span>
+                          )}
+                          {is4WOnly && (
+                            <span className="text-[9px] font-mono font-bold text-white bg-primary px-1.5 py-0.2 border border-primary">
+                              4W / CAR ONLY
+                            </span>
+                          )}
+                          <span className="text-[9px] font-mono text-secondary dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.2 border border-gray-300 dark:border-gray-700">
+                            ROAD TRAFFIC
+                          </span>
+                        </div>
                       </div>
                     </div>
 

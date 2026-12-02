@@ -9,6 +9,7 @@ from app.schemas.vehicle import (
     InsuranceDocument, PUCDocument, RoadTaxDocument, ChallanSummary
 )
 from app.api.dependencies import get_current_officer
+from app.services.violation_catalog import get_normalized_vehicle_category
 
 router = APIRouter(prefix="/vehicles", tags=["Vehicle Verification"])
 
@@ -115,6 +116,7 @@ def build_vehicle_response(vehicle: Vehicle) -> VehicleDetailResponse:
         owner_phone=vehicle.owner_phone,
         owner_email=vehicle.owner_email,
         vehicle_class=vehicle.vehicle_class,
+        vehicle_category=get_normalized_vehicle_category(vehicle.vehicle_class),
         maker_model=vehicle.maker_model,
         fuel_type=vehicle.fuel_type,
         color=vehicle.color,

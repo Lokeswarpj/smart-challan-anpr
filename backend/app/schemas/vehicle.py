@@ -61,6 +61,7 @@ class VehicleDetailResponse(BaseModel):
     owner_phone: str
     owner_email: str
     vehicle_class: str
+    vehicle_category: str = "4W"  # 2W, 4W, 3W, COMMERCIAL
     maker_model: str
     fuel_type: str
     color: str
