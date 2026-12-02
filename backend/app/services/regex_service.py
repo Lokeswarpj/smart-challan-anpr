@@ -486,8 +486,8 @@ def resolve_registered_optical_neighbor(candidate: str, known_plates: List[str])
             if cand_mid[1:] == kp_mid[2:]:
                 return kp
                 
-        # High similarity optical match
-        if fuzz.ratio(kp, cand_clean) >= 80:
+        # High similarity optical match ONLY if candidate is not already a valid plate
+        if not is_valid_plate(cand_clean) and fuzz.ratio(kp, cand_clean) >= 85:
             return kp
 
     return None
