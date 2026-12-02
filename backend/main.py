@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -25,6 +26,16 @@ async def lifespan(app: FastAPI):
         print(f"[ROADGUARD] System online. DB: {active_db_type}. Vehicles: {v_count}, Officers: {o_count}")
     except Exception as e:
         print(f"[ROADGUARD] Database initialization notice: {e}")
+
+    # Pre-warm YOLOv8 + EasyOCR in a background thread so the first ANPR scan is fast
+    def _warmup_anpr():
+        try:
+            from app.services.anpr_service import get_anpr_service
+            get_anpr_service()
+        except Exception as err:
+            print(f"[ROADGUARD] ANPR warm-up notice: {err}")
+
+    threading.Thread(target=_warmup_anpr, daemon=True).start()
     yield
     # Shutdown
     print("[ROADGUARD] System shutting down.")

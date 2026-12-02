@@ -7,6 +7,7 @@ export const anprService = {
 
     try {
       const response = await apiClient.post('/anpr/detect', formData, {
+        timeout: 90000, // Allow extra time if backend is cold-starting neural models on CPU
         headers: {
           'Content-Type': undefined, // Let browser / Axios auto-generate boundary
         },
@@ -14,7 +15,8 @@ export const anprService = {
       return { ...response.data, is_mock: false };
     } catch (err) {
       console.warn("[ANPR] Live vision pipeline call issue:", err);
-      const isNetworkError = !err.response;
+      const isTimeout = err.code === 'ECONNABORTED' || err.message?.toLowerCase().includes('timeout');
+      const isNetworkError = !err.response && !isTimeout;
       return {
         detected: false,
         registration_number: "",
@@ -26,10 +28,13 @@ export const anprService = {
           { name: "Indian Plate Regex Correction", status: "skipped", time: "--" }
         ],
         bounding_box: null,
+        is_timeout: isTimeout,
         is_network_error: isNetworkError,
-        error: isNetworkError
-          ? "Backend connection failed. Please ensure FastAPI server is running on http://localhost:8000."
-          : (err.response?.data?.detail || "No valid license plate detected in image."),
+        error: isTimeout
+          ? "Neural vision scan timed out while processing on CPU. Please retry now that models are warmed up."
+          : isNetworkError
+            ? "Backend connection failed. Please ensure FastAPI server is running on http://localhost:8000."
+            : (err.response?.data?.detail || "No valid license plate detected in image."),
         is_mock: false
       };
     }

@@ -427,6 +427,26 @@ export default function ANPRScanner() {
                   </Button>
                 </div>
               </div>
+            ) : result.is_timeout ? (
+              <div className="bg-white dark:bg-surface border-2 border-warning shadow-brutal p-6 relative overflow-hidden">
+                <div className="inline-block bg-warning text-black px-2.5 py-0.5 text-[10px] font-mono font-black uppercase mb-3">
+                  SCAN TIMED OUT
+                </div>
+
+                <div className="text-xs font-mono text-warning uppercase font-bold">STATUS: PIPELINE TIMEOUT</div>
+                <div className="font-heading text-2xl text-primary dark:text-white my-2">
+                  NEURAL VISION SCAN TIMED OUT
+                </div>
+
+                <p className="text-xs text-sage font-sans mb-4 leading-relaxed">
+                  The AI pipeline took too long to finish on CPU (usually during first-time model warm-up). Click <strong>NEW SCAN</strong> or re-upload the image to retry.
+                </p>
+
+                <div className="flex items-center justify-between text-xs font-mono text-sage border-t border-gray-200 dark:border-gray-800 pt-3">
+                  <span>NETWORK STATUS:</span>
+                  <strong className="text-warning">ECONNABORTED (TIMEOUT)</strong>
+                </div>
+              </div>
             ) : result.is_network_error ? (
               <div className="bg-white dark:bg-surface border-2 border-warning shadow-brutal p-6 relative overflow-hidden">
                 <div className="inline-block bg-warning text-black px-2.5 py-0.5 text-[10px] font-mono font-black uppercase mb-3">

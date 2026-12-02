@@ -190,8 +190,12 @@ class ANPRService:
                                 best_text = cand_text
                                 best_conf = avg_conf
 
-                            # EARLY EXIT: Only exit early if this pass yields an exact database/CMVR verified plate with high OCR confidence
-                            if is_valid and mod == 1.0 and avg_conf >= 0.75 and cmvr_bonus > 0 and len(corrected) == 10:
+                            # EARLY EXIT: Exit early if this pass yields a database-verified plate (mod == 1.0, conf >= 0.75)
+                            # or a high-confidence full CMVR-valid standalone plate (mod >= 0.95, conf >= 0.82)
+                            if is_valid and cmvr_bonus > 0 and len(corrected) == 10 and (
+                                (mod == 1.0 and avg_conf >= 0.75) or
+                                (mod >= 0.95 and avg_conf >= 0.82)
+                            ):
                                 return best_text, best_conf
             except Exception as e:
                 print(f"[ANPRService] OCR pass warning: {e}")
