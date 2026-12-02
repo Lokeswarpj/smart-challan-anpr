@@ -190,11 +190,13 @@ class ANPRService:
                                 best_text = cand_text
                                 best_conf = avg_conf
 
-                            # EARLY EXIT: Exit early if this pass yields a database-verified plate (mod == 1.0, conf >= 0.75)
-                            # or a high-confidence full CMVR-valid standalone plate (mod >= 0.95, conf >= 0.82)
-                            if is_valid and cmvr_bonus > 0 and len(corrected) == 10 and (
-                                (mod == 1.0 and avg_conf >= 0.75) or
-                                (mod >= 0.95 and avg_conf >= 0.82)
+                            # EARLY EXIT: Exit immediately once a pass produces a DB-matched plate (even at moderate OCR conf)
+                            # or a high-confidence valid Indian/BH registration plate (9-10 chars).
+                            is_db_match = bool(known_plates and corrected in known_plates)
+                            if is_valid and cmvr_bonus > 0 and len(corrected) >= 9 and (
+                                (is_db_match and avg_conf >= 0.45) or
+                                (mod == 1.0 and avg_conf >= 0.65) or
+                                (mod >= 0.95 and avg_conf >= 0.68)
                             ):
                                 return best_text, best_conf
             except Exception as e:
@@ -227,6 +229,13 @@ class ANPRService:
 
         if image is None or image.size == 0:
             raise ValueError("Could not decode valid image pixels.")
+
+        # Cap oversized camera photos to max 1280px side for fast detection without losing plate detail
+        raw_h, raw_w = image.shape[:2]
+        max_dim = max(raw_h, raw_w)
+        if max_dim > 1280:
+            downscale = 1280.0 / max_dim
+            image = cv2.resize(image, (int(raw_w * downscale), int(raw_h * downscale)), interpolation=cv2.INTER_AREA)
 
         orig_h, orig_w = image.shape[:2]
 
@@ -275,7 +284,7 @@ class ANPRService:
         t_ocr_total = 0.0
         t_regex_total = 0.0
 
-        for cand_crop, cand_bbox, cand_conf in candidates[:4]:
+        for cand_crop, cand_bbox, cand_conf in candidates[:2]:
             if cand_crop is None or cand_crop.size == 0:
                 continue
 
@@ -297,13 +306,14 @@ class ANPRService:
             clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
             clahe_img = clahe.apply(gray_cand)
             h, w = cand_crop_resized.shape[:2]
-            ocr_images = [cand_crop_resized, enhanced_gray, clahe_img, binarized]
+            # Focused non-redundant passes: raw color, fast CLAHE, deskewed/sharpened, and HSRP-trimmed
+            ocr_images = [cand_crop_resized, clahe_img, enhanced_gray]
             if w > 80:
                 hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
-                enhanced_trimmed, binarized_trimmed = preprocess_plate(hsrp_trimmed)
-                gray_trimmed = cv2.cvtColor(hsrp_trimmed, cv2.COLOR_BGR2GRAY) if len(hsrp_trimmed.shape) == 3 else hsrp_trimmed
-                clahe_trimmed = clahe.apply(gray_trimmed)
-                ocr_images.extend([enhanced_trimmed, clahe_trimmed, binarized_trimmed])
+                enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed)
+                ocr_images.append(enhanced_trimmed)
+            else:
+                ocr_images.append(binarized)
             t_prep_total += (time.perf_counter() - t2) * 1000
 
             t3 = time.perf_counter()
@@ -340,8 +350,8 @@ class ANPRService:
                     "conf_mod": conf_mod
                 }
 
-            # Early break if top candidate yields a valid plate with high confidence
-            if is_valid and len(final_plate) >= 9 and ocr_conf >= 0.40:
+            # Early break if top candidate yields any valid registration plate
+            if is_valid and len(final_plate) >= 8 and ocr_conf >= 0.30:
                 break
 
         telemetry_stages.append({
