@@ -301,16 +301,19 @@ class ANPRService:
                 cand_crop_resized = cand_crop
 
             t2 = time.perf_counter()
-            enhanced_gray, binarized = preprocess_plate(cand_crop_resized)
-            gray_cand = cv2.cvtColor(cand_crop_resized, cv2.COLOR_BGR2GRAY) if len(cand_crop_resized.shape) == 3 else cand_crop_resized
-            clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
-            clahe_img = clahe.apply(gray_cand)
+            # Clean bright margin prevents edge digits/letters from touching crop boundary
+            padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
+            enhanced_gray, binarized = preprocess_plate(padded_crop)
+            gray_cand = cv2.cvtColor(padded_crop, cv2.COLOR_BGR2GRAY) if len(padded_crop.shape) == 3 else padded_crop
+            norm_gray = cv2.normalize(gray_cand, None, 0, 255, cv2.NORM_MINMAX)
+            gamma_img = (np.power(norm_gray / 255.0, 0.75) * 255.0).astype(np.uint8)
             h, w = cand_crop_resized.shape[:2]
-            # Focused non-redundant passes: raw color, fast CLAHE, deskewed/sharpened, and HSRP-trimmed
-            ocr_images = [cand_crop_resized, clahe_img, enhanced_gray]
+            # Focused non-redundant passes: padded color, gamma-normalized midtones, deskewed/sharpened, and HSRP-trimmed
+            ocr_images = [padded_crop, gamma_img, enhanced_gray]
             if w > 80:
                 hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
-                enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed)
+                hsrp_trimmed_pad = cv2.copyMakeBorder(hsrp_trimmed, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
+                enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed_pad)
                 ocr_images.append(enhanced_trimmed)
             else:
                 ocr_images.append(binarized)

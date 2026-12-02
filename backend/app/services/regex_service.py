@@ -166,7 +166,18 @@ def extract_true_plate_start(text: str) -> str:
             if 8 <= len(remaining) <= 11:
                 return remaining
 
-    return best_match if best_match else text
+    # Only accept a shifted state match if at least one district digit/digit-like character follows
+    if best_match and best_priority >= 3:
+        return best_match
+
+    # Strip single leading border artifact before 'K' (e.g. FKA41... -> KA41..., FK41... -> KA41...)
+    if len(text) >= 9 and text[0] in 'FEI1J' and text[1] == 'K':
+        if text[2] == 'A':
+            return 'KA' + text[3:]
+        elif text[2].isdigit():
+            return 'KA' + text[2:]
+
+    return text
 
 def clean_ocr_text(raw_text: str) -> str:
     """
@@ -195,10 +206,15 @@ def clean_ocr_text(raw_text: str) -> str:
     text = extract_true_plate_start(text)
 
     # Bharat series plates (e.g. 22BH1234AA) end with 1 or 2 letters after 4 digits.
-    # Only standard state series (e.g. KA01AB1234) should strip trailing letter noise like screws.
+    # Only standard state series (e.g. KA01AB1234) should strip trailing letter noise like screws
+    # or a single spurious right-border digit ('1'/'7') when 5 trailing digits appear on 11-char reads.
     is_bh_candidate = bool(re.search(r'^[0-9OIZ]{2}(?:BH|8H)', text))
     if not is_bh_candidate:
         text = re.sub(r'([0-9]{4})[A-Za-z]+$', r'\1', text)
+        if len(text) == 11 and text[-5:].isdigit() and text[-1] in ('1', '7'):
+            text = text[:-1]
+        elif len(text) == 10 and text[-5:].isdigit() and text[-1] in ('1', '7') and text[4].isalpha():
+            text = text[:-1]
             
     return text
 
@@ -266,45 +282,58 @@ def correct_positional_errors(text: str) -> str:
         c0, c1 = chars[0], chars[1]
         if c1 == 'B':
             # In India, only WB (West Bengal) and PB (Punjab) end with 'B'
-            chars[0] = 'PB' if c0 in ['P', 'R', 'F', 'D', 'B'] else 'WB'
+            chars[0], chars[1] = ('P', 'B') if c0 in ['P', 'R', 'F', 'D', 'B'] else ('W', 'B')
         elif c1 == 'R':
             # BR, HR, AR, TR
-            chars[0] = 'BR' if c0 in ['B', '8'] else ('AR' if c0 == 'A' else 'HR')
+            chars[0], chars[1] = ('B', 'R') if c0 in ['B', '8'] else (('A', 'R') if c0 == 'A' else ('H', 'R'))
         elif c1 == 'L':
             # DL, KL, ML, NL
-            chars[0] = 'DL' if c0 in ['D', '0', 'O', 'Q', 'U'] else ('KL' if c0 in ['K', 'X', 'F'] else 'DL')
+            chars[0], chars[1] = ('D', 'L') if c0 in ['D', '0', 'O', 'Q', 'U'] else (('K', 'L') if c0 in ['K', 'X', 'F'] else ('D', 'L'))
         elif c1 == 'H':
             # MH, CH, JH
-            chars[0] = 'MH' if c0 in ['M', 'N', 'W', 'H'] else 'CH'
+            chars[0], chars[1] = ('M', 'H') if c0 in ['M', 'N', 'W', 'H'] else ('C', 'H')
         elif c1 == 'J':
             # GJ, RJ
-            chars[0] = 'RJ' if c0 in ['R', 'P', 'B'] else 'GJ'
+            chars[0], chars[1] = ('R', 'J') if c0 in ['R', 'P', 'B'] else ('G', 'J')
         elif c1 == 'A':
             # KA, GA, LA
-            chars[0] = 'KA' if c0 in ['K', 'X', 'H', 'N'] else 'GA'
+            chars[0], chars[1] = ('K', 'A') if c0 in ['K', 'X', 'H', 'N'] else ('G', 'A')
         elif c1 == 'P':
             # UP, MP, AP, HP
-            chars[0] = 'UP' if c0 in ['U', 'V', '0', 'O'] else ('MP' if c0 in ['M', 'N', 'W'] else 'AP')
+            chars[0], chars[1] = ('U', 'P') if c0 in ['U', 'V', '0', 'O'] else (('M', 'P') if c0 in ['M', 'N', 'W'] else ('A', 'P'))
         elif c1 == 'N':
             # TN, DN, MN, AN
-            chars[0] = 'TN' if c0 in ['T', 'I', '1', '7', 'J'] else 'DN'
+            chars[0], chars[1] = ('T', 'N') if c0 in ['T', 'I', '1', '7', 'J'] else ('D', 'N')
         elif c1 == 'D':
             # OD, DD, LD
-            chars[0] = 'OD' if c0 in ['0', 'O', 'Q', 'C', 'D'] else 'DD'
+            chars[0], chars[1] = ('O', 'D') if c0 in ['0', 'O', 'Q', 'C', 'D'] else ('D', 'D')
+        elif c0 in ['F', 'E', 'I'] and c1 == 'K':
+            chars[0], chars[1] = 'K', 'A'
         else:
             match, score, _ = process.extractOne(state_candidate, INDIAN_STATE_CODES, scorer=fuzz.ratio)
             if score >= 50:
                 chars[0] = match[0]
                 chars[1] = match[1]
 
-    # Special state resolution: Ladakh (LA) only has districts 01 and 02.
-    # If state is LA but district is >= 03 (e.g. LA20), this is an optical misread for KA (Karnataka).
+    # Special state resolution:
+    # - Ladakh (LA) only has districts 01 and 02 -> LA20 is optical misread for KA (Karnataka).
+    # - Jammu & Kashmir (JK) only has districts 01-22 -> JK41/JK44 is optical misread for KA (leading J border + KA).
     if chars[0] == 'L' and chars[1] == 'A' and chars[2] != '0':
         chars[0] = 'K'
+    if chars[0] == 'J' and chars[1] == 'K' and chars[2] in ('3', '4', '5', '6', '7'):
+        chars[0], chars[1] = 'K', 'A'
 
     # 2. District Code (Index 2, 3 or Index 2): Must be digits
-    # Handle single digit district vs 2-digit district
-    if len(chars) >= 9 and chars[3].isalpha() and chars[4].isalpha() and "".join(chars[-4:]).isdigit():
+    # Handle single digit district (practically DL/CH only, and never when index 3 is a digit lookalike like T/I/L/O/S/B/Z)
+    is_single_digit_district = (
+        len(chars) >= 9
+        and chars[3].isalpha()
+        and chars[4].isalpha()
+        and "".join(chars[-4:]).isdigit()
+        and (chars[0] + chars[1] in ('DL', 'CH') or chars[3] not in LETTER_TO_DIGIT)
+        and chars[3] not in ('T', 'I', 'L', 'O', 'S', 'B', 'Z', 'G', 'A')
+    )
+    if is_single_digit_district:
         # Single digit district e.g. DL1C1234
         chars[2] = LETTER_TO_DIGIT.get(chars[2], chars[2])
     elif len(chars) >= 8:
