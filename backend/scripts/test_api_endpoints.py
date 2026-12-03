@@ -13,7 +13,6 @@ Automated regression tests covering all 10 lifecycle stages:
 10. Dual-Scope Command Telemetry Analytics
 """
 
-import sys
 import os
 import requests
 

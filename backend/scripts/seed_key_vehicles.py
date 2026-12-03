@@ -1,14 +1,13 @@
 import sys
 import os
 import random
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from faker import Faker
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from app.db.base import Base
-from app.db.session import engine, SessionLocal, sqlite_engine, SqliteSessionLocal
-from app.db.models import Officer, Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord, Challan
+from app.db.session import SessionLocal, SqliteSessionLocal
+from app.db.models import Officer, Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord
 from app.core.security import hash_password
 
 fake = Faker('en_IN')

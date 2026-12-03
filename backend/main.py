@@ -1,13 +1,10 @@
 import os
-import sys
 import threading
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
 from sqlalchemy import text
-from app.core.config import settings
 from app.db.base import Base
 from app.db.session import engine, active_db_type, SessionLocal
 from app.db.models import Vehicle, Officer

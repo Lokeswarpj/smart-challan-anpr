@@ -543,7 +543,7 @@ export default function Dashboard() {
                       disabled={isDispatchingSms}
                       onClick={() => handleDispatch('sms')}
                       className="px-3.5 py-1.5 text-xs font-mono font-bold border border-primary bg-primary text-accent hover:bg-black transition-colors flex items-center gap-1.5 shadow-brutal-sm disabled:opacity-50 cursor-pointer"
-                      title="Dispatch real carrier SMS via Fast2SMS gateway"
+                      title="Dispatch real carrier SMS via Traccar SMS Gateway"
                     >
                       {isDispatchingSms ? (
                         <>

@@ -1,4 +1,5 @@
 import os
+# pyrefly: ignore[missing-import]
 from dotenv import load_dotenv
 
 # Load local environment variables if present
@@ -28,12 +29,9 @@ class Settings:
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 12  # 12 hours for officer shift
     
-    # SMS Gateway (Traccar Play Store app primary, TextBee / Fast2SMS optional)
+    # SMS Gateway (Traccar Play Store app)
     TRACCAR_SMS_URL: str = os.getenv("TRACCAR_SMS_URL", "")
     TRACCAR_SMS_TOKEN: str = os.getenv("TRACCAR_SMS_TOKEN", "")
-    TEXTBEE_API_KEY: str = os.getenv("TEXTBEE_API_KEY", "")
-    TEXTBEE_DEVICE_ID: str = os.getenv("TEXTBEE_DEVICE_ID", "")
-    FAST2SMS_API_KEY: str = os.getenv("FAST2SMS_API_KEY", "")
 
     # Storage
     RECEIPTS_DIR: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "storage", "receipts")

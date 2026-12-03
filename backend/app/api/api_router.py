@@ -10,5 +10,4 @@ api_router.include_router(auth_router)
 api_router.include_router(vehicles_router)
 api_router.include_router(anpr_router)
 api_router.include_router(challans_router)
-# Note: reports_router and admin_router are safely archived in major_project_archive/
 

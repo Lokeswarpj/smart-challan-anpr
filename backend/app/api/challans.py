@@ -352,60 +352,9 @@ def _send_via_traccar(clean_digits: str, message: str) -> Tuple[bool, str]:
         return False, f"Traccar Gateway unreachable at {url}: {str(e)}"
 
 
-def _send_via_textbee(clean_digits: str, message: str) -> Tuple[bool, str]:
-    """Dispatches SMS via the free TextBee Android SMS Gateway API."""
-    url = "https://api.textbee.dev/api/v1/gateway/send-sms"
-    payload = {
-        "recipients": [f"+91{clean_digits}"],
-        "message": message,
-    }
-    if settings.TEXTBEE_DEVICE_ID.strip():
-        payload["deviceId"] = settings.TEXTBEE_DEVICE_ID.strip()
-
-    headers = {
-        "x-api-key": settings.TEXTBEE_API_KEY.strip(),
-        "Content-Type": "application/json",
-    }
-    try:
-        r = requests.post(url, json=payload, headers=headers, timeout=10)
-        data = r.json() if r.content else {}
-        if 200 <= r.status_code < 300 and data.get("success", True):
-            return True, f"Real SMS queued/sent to +91 {clean_digits} via TextBee Android Gateway."
-        err_msg = data.get("message") or data.get("error") or f"HTTP {r.status_code}"
-        return False, f"TextBee API notice: {err_msg}"
-    except Exception as e:
-        return False, f"TextBee connection notice: {str(e)}"
-
-
-def _send_via_fast2sms(clean_digits: str, message: str) -> Tuple[bool, str]:
-    """Dispatches SMS via Fast2SMS Bulk V2 API."""
-    try:
-        url = "https://www.fast2sms.com/dev/bulkV2"
-        payload = {
-            "route": "q",
-            "message": message,
-            "language": "english",
-            "numbers": clean_digits,
-        }
-        headers = {
-            "authorization": settings.FAST2SMS_API_KEY.strip(),
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-        r = requests.post(url, data=payload, headers=headers, timeout=8)
-        data = r.json()
-        if data.get("return") is True:
-            return True, f"Real carrier SMS delivered to +91 {clean_digits} via Fast2SMS (ID: {data.get('request_id', 'OK')})"
-        raw_msg = data.get("message", "Unknown gateway response")
-        err_msg = raw_msg[0] if isinstance(raw_msg, list) and raw_msg else str(raw_msg)
-        return False, f"Fast2SMS API notice: {err_msg}"
-    except Exception as e:
-        return False, f"SMS Gateway connection notice: {str(e)}"
-
-
 def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
     """
-    Sends real carrier SMS using Traccar SMS Gateway (Play Store app) if configured,
-    falling back to TextBee or Fast2SMS if configured.
+    Sends real carrier SMS using Traccar SMS Gateway (Play Store app).
     """
     clean_digits = _normalize_indian_phone(phone_number)
     if not clean_digits:
@@ -413,12 +362,6 @@ def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
 
     if settings.TRACCAR_SMS_URL.strip():
         return _send_via_traccar(clean_digits, message)
-
-    if settings.TEXTBEE_API_KEY.strip():
-        return _send_via_textbee(clean_digits, message)
-
-    if settings.FAST2SMS_API_KEY.strip():
-        return _send_via_fast2sms(clean_digits, message)
 
     return False, "No SMS gateway configured. Set TRACCAR_SMS_URL and TRACCAR_SMS_TOKEN in backend/.env."
 

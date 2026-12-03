@@ -7,7 +7,6 @@ and Regex/Fuzzy Correction accuracy.
 
 import sys
 import os
-import time
 import numpy as np
 import cv2
 
@@ -15,12 +14,9 @@ import cv2
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from app.services.regex_service import (
-    clean_ocr_text, 
-    correct_positional_errors, 
-    is_valid_plate, 
+    clean_ocr_text,
     process_and_correct_plate
 )
-from app.services.cv_preprocessor import preprocess_plate
 
 def calculate_levenshtein(s1: str, s2: str) -> int:
     """Computes Levenshtein edit distance (Substitutions, Insertions, Deletions)."""
