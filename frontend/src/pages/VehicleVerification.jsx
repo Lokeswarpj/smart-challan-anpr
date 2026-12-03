@@ -7,6 +7,9 @@ import {
   AlertTriangle,
   XCircle,
   Volume2,
+  Pause,
+  Play,
+  Square,
   Receipt,
   FileText,
   Printer,
@@ -36,11 +39,21 @@ export default function VehicleVerification() {
   const [cameraActive, setCameraActive] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+  const [voiceStatus, setVoiceStatus] = useState(() => speechUtil.getStatus());
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
 
   const location = useLocation();
   const navigate = useNavigate();
+
+  // Subscribe to voice alert playback status and stop audio on unmount
+  useEffect(() => {
+    const unsubscribe = speechUtil.subscribe(setVoiceStatus);
+    return () => {
+      unsubscribe();
+      speechUtil.stop();
+    };
+  }, []);
 
   // Check if plate was passed via query params (e.g. from ANPR scanner or search)
   useEffect(() => {
@@ -396,14 +409,37 @@ export default function VehicleVerification() {
 
             {/* Compliance Badge & Action Buttons */}
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                onClick={() => speechUtil.announceVehicle(vehicle)}
-                variant="accent"
-                size="sm"
-                icon={Volume2}
-              >
-                VOICE ALERT
-              </Button>
+              {voiceStatus === 'idle' ? (
+                <Button
+                  onClick={() => speechUtil.announceVehicle(vehicle)}
+                  variant="accent"
+                  size="sm"
+                  icon={Volume2}
+                >
+                  VOICE ALERT
+                </Button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5">
+                  <Button
+                    onClick={() => speechUtil.togglePauseResume()}
+                    variant="accent"
+                    size="sm"
+                    icon={voiceStatus === 'paused' ? Play : Pause}
+                  >
+                    {voiceStatus === 'paused' ? 'RESUME VOICE' : 'PAUSE VOICE'}
+                  </Button>
+                  <Button
+                    onClick={() => speechUtil.stop()}
+                    variant="outline"
+                    size="sm"
+                    icon={Square}
+                    className="border-gray-500 text-white hover:bg-white/10"
+                    title="Stop voice announcement"
+                  >
+                    STOP
+                  </Button>
+                </div>
+              )}
 
               {/* Strict Statutory Document Audit Display */}
               {vehicle.documents && (

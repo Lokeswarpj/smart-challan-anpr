@@ -5,8 +5,21 @@
  */
 
 let cachedVoices = [];
-let voicesInitialized = false;
+let activeUtterance = null;
+let speechStatus = 'idle'; // 'idle' | 'speaking' | 'paused'
+const statusListeners = new Set();
 const PREFERRED_VOICE_KEY = 'roadguard_preferred_voice';
+
+function notifyStatus(nextStatus) {
+  speechStatus = nextStatus;
+  statusListeners.forEach((cb) => {
+    try {
+      cb(nextStatus);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
 
 // Cached voices loaded lazily upon request without top-level execution
 export const speechUtil = {
@@ -170,6 +183,25 @@ export const speechUtil = {
   },
 
   /**
+   * Current playback status: 'idle' | 'speaking' | 'paused'
+   */
+  getStatus() {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      if (window.speechSynthesis.paused) return 'paused';
+      if (window.speechSynthesis.speaking) return 'speaking';
+    }
+    return speechStatus;
+  },
+
+  /**
+   * Subscribe to playback status changes ('idle' | 'speaking' | 'paused')
+   */
+  subscribe(listener) {
+    statusListeners.add(listener);
+    return () => statusListeners.delete(listener);
+  },
+
+  /**
    * Speak a text string using the browser's native SpeechSynthesis API
    */
   speak(text) {
@@ -181,6 +213,7 @@ export const speechUtil = {
     try {
       // Cancel any previous speech
       window.speechSynthesis.cancel();
+      activeUtterance = null;
 
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.rate = 0.95; // Slightly measured rate for maximum clarity
@@ -193,9 +226,70 @@ export const speechUtil = {
         utterance.voice = chosenVoice;
       }
 
+      utterance.onstart = () => notifyStatus('speaking');
+      utterance.onpause = () => notifyStatus('paused');
+      utterance.onresume = () => notifyStatus('speaking');
+      utterance.onend = () => {
+        if (activeUtterance === utterance) {
+          activeUtterance = null;
+          notifyStatus('idle');
+        }
+      };
+      utterance.onerror = () => {
+        if (activeUtterance === utterance) {
+          activeUtterance = null;
+          notifyStatus('idle');
+        }
+      };
+
+      activeUtterance = utterance;
+      notifyStatus('speaking');
       window.speechSynthesis.speak(utterance);
     } catch (e) {
+      activeUtterance = null;
+      notifyStatus('idle');
       console.warn('Speech synthesis error:', e);
+    }
+  },
+
+  /**
+   * Pause the active voice alert
+   */
+  pause() {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    try {
+      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+        window.speechSynthesis.pause();
+        notifyStatus('paused');
+      }
+    } catch (e) {
+      console.warn('Speech pause error:', e);
+    }
+  },
+
+  /**
+   * Resume a paused voice alert
+   */
+  resume() {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+        notifyStatus('speaking');
+      }
+    } catch (e) {
+      console.warn('Speech resume error:', e);
+    }
+  },
+
+  /**
+   * Toggle between paused and speaking states
+   */
+  togglePauseResume() {
+    if (this.getStatus() === 'paused') {
+      this.resume();
+    } else if (this.getStatus() === 'speaking') {
+      this.pause();
     }
   },
 
@@ -233,10 +327,12 @@ export const speechUtil = {
   stop() {
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       try {
+        activeUtterance = null;
         window.speechSynthesis.cancel();
       } catch (e) {
         // Safe ignore
       }
     }
+    notifyStatus('idle');
   }
 };
