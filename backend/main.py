@@ -22,7 +22,21 @@ async def lifespan(app: FastAPI):
         db = SessionLocal()
         v_count = db.query(Vehicle).count()
         o_count = db.query(Officer).count()
-        db.close()
+        if o_count == 0 and v_count == 0:
+            db.close()
+            print("[ROADGUARD] Empty database detected - auto-seeding officers and sample vehicles...")
+            from scripts.generate_synthetic_data import seed_database
+            from scripts.seed_key_vehicles import seed_to_session
+            seed_database(target_count=150)
+            seed_db = SessionLocal()
+            try:
+                seed_to_session(seed_db, active_db_type)
+                v_count = seed_db.query(Vehicle).count()
+                o_count = seed_db.query(Officer).count()
+            finally:
+                seed_db.close()
+        else:
+            db.close()
         print(f"[ROADGUARD] System online. DB: {active_db_type}. Vehicles: {v_count}, Officers: {o_count}")
     except Exception as e:
         print(f"[ROADGUARD] Database initialization notice: {e}")

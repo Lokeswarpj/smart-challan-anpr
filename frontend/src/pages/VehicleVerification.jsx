@@ -4,19 +4,14 @@ import {
   Search,
   Camera,
   CheckCircle2,
-  AlertTriangle,
   XCircle,
   Volume2,
   Pause,
   Play,
   Square,
   Receipt,
-  FileText,
-  Printer,
   Upload,
-  RefreshCw,
-  ShieldAlert,
-  Car
+  RefreshCw
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';

@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from app.schemas.vehicle import VehicleDetailResponse
 
 class ProcessingStage(BaseModel):

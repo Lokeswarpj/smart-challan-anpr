@@ -6,7 +6,7 @@ Implements deskewing, bilateral filtering, CLAHE contrast enhancement, and adapt
 
 import cv2
 import numpy as np
-from typing import Tuple, Optional
+from typing import Tuple
 
 def deskew_plate(image: np.ndarray) -> np.ndarray:
     """

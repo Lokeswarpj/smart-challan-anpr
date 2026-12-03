@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, CheckCircle2, AlertTriangle, XCircle, Search, Camera } from 'lucide-react';
+import { CheckCircle2, XCircle, Search, Camera } from 'lucide-react';
 
 export default function ProductMockup() {
   return (

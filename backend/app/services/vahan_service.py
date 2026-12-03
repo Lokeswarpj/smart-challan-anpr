@@ -7,7 +7,6 @@ Provides seamless on-demand compliance profile generation for any scanned Indian
 import random
 import hashlib
 from datetime import date, timedelta
-from typing import Optional
 from sqlalchemy.orm import Session
 from app.db.models import Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord
 

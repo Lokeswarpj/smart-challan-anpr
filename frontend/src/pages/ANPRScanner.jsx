@@ -6,7 +6,6 @@ import {
   Play,
   Square,
   CheckCircle2,
-  Sparkles,
   ArrowRight,
   ShieldCheck,
   RefreshCw,

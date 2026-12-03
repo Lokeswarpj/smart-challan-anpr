@@ -7,8 +7,7 @@ import {
   FileText,
   Settings,
   Shield,
-  LogOut,
-  UserCheck
+  LogOut
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import clsx from 'clsx';

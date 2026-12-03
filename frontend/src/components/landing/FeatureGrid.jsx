@@ -1,5 +1,5 @@
 import React from 'react';
-import { Camera, FileCheck2, Receipt, History, BarChart3, WifiOff } from 'lucide-react';
+import { Camera, FileCheck2, Receipt, History, WifiOff } from 'lucide-react';
 
 export default function FeatureGrid() {
   return (

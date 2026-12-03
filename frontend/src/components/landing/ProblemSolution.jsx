@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Check, ArrowRight } from 'lucide-react';
+import { X, Check } from 'lucide-react';
 
 export default function ProblemSolution() {
   const oldWay = [

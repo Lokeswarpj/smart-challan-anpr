@@ -1,6 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
-from datetime import date, datetime
+from typing import Optional, List
 
 class RCDocument(BaseModel):
     status: str  # valid, expired

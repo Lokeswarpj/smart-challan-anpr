@@ -175,8 +175,10 @@ cd smart-challan-anpr
 ```bash
 cd backend
 pip install -r requirements.txt
+# Optional: copy .env.example to .env to configure PostgreSQL or Traccar SMS Gateway
 python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
+- On first startup with an empty database, the backend falls back to local SQLite automatically (if PostgreSQL is not running) and auto-seeds demo officers and sample vehicles.
 - API Status: **[http://localhost:8000](http://localhost:8000)**
 - Interactive Swagger Docs: **[http://localhost:8000/docs](http://localhost:8000/docs)**
 

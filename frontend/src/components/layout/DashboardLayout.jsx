@@ -1,15 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Outlet, Link } from 'react-router-dom';
+import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
-import { Menu, Sun, Moon, Volume2, Wifi, WifiOff, ShieldCheck } from 'lucide-react';
+import { Menu, Sun, Moon } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
-import { useAuth } from '../../context/AuthContext';
 
 export default function DashboardLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const { theme, setTheme } = useTheme();
-  const { officer } = useAuth();
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);

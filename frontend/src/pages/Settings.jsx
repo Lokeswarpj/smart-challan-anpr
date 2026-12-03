@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Volume2, Sun, Moon, Database, Shield, CheckCircle2 } from 'lucide-react';
+import { Volume2, Sun, Moon, Database, CheckCircle2 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';
 import { useTheme } from '../context/ThemeContext';

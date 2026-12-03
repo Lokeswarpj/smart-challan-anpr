@@ -1,6 +1,5 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List
-from datetime import datetime, date
+from pydantic import BaseModel
+from typing import Optional
 
 class ChallanCreateRequest(BaseModel):
     registration_number: str
