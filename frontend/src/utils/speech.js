@@ -7,6 +7,10 @@
 let cachedVoices = [];
 let activeUtterance = null;
 let speechStatus = 'idle'; // 'idle' | 'speaking' | 'paused'
+let playbackClauses = [];
+let currentClauseIdx = 0;
+let currentClauseCharIdx = 0;
+let isTransitioning = false;
 const statusListeners = new Set();
 const PREFERRED_VOICE_KEY = 'roadguard_preferred_voice';
 
@@ -19,6 +23,18 @@ function notifyStatus(nextStatus) {
       // Ignore subscriber errors
     }
   });
+}
+
+function splitIntoClauses(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  // Split only after 2+ alphanumeric chars so single-letter plate initials ("K. A.") stay together
+  const parts = raw
+    .split(/(?<=[a-z0-9]{2})\.\s+/i)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.endsWith('.') ? s : `${s}.`));
+  return parts.length > 0 ? parts : [raw];
 }
 
 // Cached voices loaded lazily upon request without top-level execution
@@ -186,10 +202,6 @@ export const speechUtil = {
    * Current playback status: 'idle' | 'speaking' | 'paused'
    */
   getStatus() {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      if (window.speechSynthesis.paused) return 'paused';
-      if (window.speechSynthesis.speaking) return 'speaking';
-    }
     return speechStatus;
   },
 
@@ -202,46 +214,75 @@ export const speechUtil = {
   },
 
   /**
-   * Speak a text string using the browser's native SpeechSynthesis API
+   * Internal helper to speak remaining clauses starting from (clauseIdx, charOffset).
+   * Uses fresh utterances instead of Chromium's unreliable native pause/resume.
    */
-  speak(text) {
-    if (typeof window === 'undefined' || !window.speechSynthesis) {
-      console.warn('Speech synthesis not supported in this browser.');
+  _speakFrom(clauseIdx, charOffset = 0) {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+
+    if (clauseIdx >= playbackClauses.length) {
+      activeUtterance = null;
+      playbackClauses = [];
+      currentClauseIdx = 0;
+      currentClauseCharIdx = 0;
+      notifyStatus('idle');
+      return;
+    }
+
+    const fullClause = playbackClauses[clauseIdx];
+    const safeOffset = Math.max(0, Math.min(charOffset, fullClause.length));
+    const slice = fullClause.slice(safeOffset).trim();
+    if (!slice) {
+      this._speakFrom(clauseIdx + 1, 0);
       return;
     }
 
     try {
-      // Cancel any previous speech
+      isTransitioning = true;
       window.speechSynthesis.cancel();
-      activeUtterance = null;
+      isTransitioning = false;
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.95; // Slightly measured rate for maximum clarity
+      const utterance = new SpeechSynthesisUtterance(slice);
+      utterance.rate = 0.95;
       utterance.pitch = 1.0;
-      utterance.lang = 'en-IN'; // Indian English voice preferred
+      utterance.lang = 'en-IN';
 
-      // Explicitly attach best matching Indian voice
       const chosenVoice = this.findBestVoice();
       if (chosenVoice) {
         utterance.voice = chosenVoice;
       }
 
-      utterance.onstart = () => notifyStatus('speaking');
-      utterance.onpause = () => notifyStatus('paused');
-      utterance.onresume = () => notifyStatus('speaking');
-      utterance.onend = () => {
+      utterance.onstart = () => {
         if (activeUtterance === utterance) {
-          activeUtterance = null;
-          notifyStatus('idle');
+          notifyStatus('speaking');
         }
+      };
+      utterance.onboundary = (event) => {
+        if (activeUtterance === utterance && typeof event.charIndex === 'number') {
+          currentClauseCharIdx = safeOffset + event.charIndex;
+        }
+      };
+      utterance.onend = () => {
+        if (isTransitioning || activeUtterance !== utterance || speechStatus === 'paused') {
+          return;
+        }
+        currentClauseIdx = clauseIdx + 1;
+        currentClauseCharIdx = 0;
+        this._speakFrom(currentClauseIdx, 0);
       };
       utterance.onerror = () => {
-        if (activeUtterance === utterance) {
-          activeUtterance = null;
-          notifyStatus('idle');
+        if (isTransitioning || activeUtterance !== utterance || speechStatus === 'paused') {
+          return;
         }
+        activeUtterance = null;
+        playbackClauses = [];
+        currentClauseIdx = 0;
+        currentClauseCharIdx = 0;
+        notifyStatus('idle');
       };
 
+      currentClauseIdx = clauseIdx;
+      currentClauseCharIdx = safeOffset;
       activeUtterance = utterance;
       notifyStatus('speaking');
       window.speechSynthesis.speak(utterance);
@@ -253,30 +294,52 @@ export const speechUtil = {
   },
 
   /**
-   * Pause the active voice alert
+   * Speak a text string using the browser's native SpeechSynthesis API
+   */
+  speak(text) {
+    if (typeof window === 'undefined' || !window.speechSynthesis) {
+      console.warn('Speech synthesis not supported in this browser.');
+      return;
+    }
+
+    playbackClauses = splitIntoClauses(text);
+    currentClauseIdx = 0;
+    currentClauseCharIdx = 0;
+    if (playbackClauses.length === 0) {
+      notifyStatus('idle');
+      return;
+    }
+
+    this._speakFrom(0, 0);
+  },
+
+  /**
+   * Pause the active voice alert cleanly without hitting Chromium resume freeze bugs
    */
   pause() {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (speechStatus !== 'speaking') return;
     try {
-      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-        window.speechSynthesis.pause();
-        notifyStatus('paused');
-      }
+      // Mark paused BEFORE cancel() so onend/onerror ignores the interruption
+      notifyStatus('paused');
+      isTransitioning = true;
+      window.speechSynthesis.cancel();
+      isTransitioning = false;
+      activeUtterance = null;
     } catch (e) {
+      isTransitioning = false;
       console.warn('Speech pause error:', e);
     }
   },
 
   /**
-   * Resume a paused voice alert
+   * Resume a paused voice alert from the saved clause/word offset
    */
   resume() {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    if (speechStatus !== 'paused' || playbackClauses.length === 0) return;
     try {
-      if (window.speechSynthesis.paused) {
-        window.speechSynthesis.resume();
-        notifyStatus('speaking');
-      }
+      this._speakFrom(currentClauseIdx, currentClauseCharIdx);
     } catch (e) {
       console.warn('Speech resume error:', e);
     }
@@ -325,14 +388,19 @@ export const speechUtil = {
   },
 
   stop() {
+    isTransitioning = true;
+    activeUtterance = null;
+    playbackClauses = [];
+    currentClauseIdx = 0;
+    currentClauseCharIdx = 0;
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       try {
-        activeUtterance = null;
         window.speechSynthesis.cancel();
       } catch (e) {
         // Safe ignore
       }
     }
+    isTransitioning = false;
     notifyStatus('idle');
   }
 };

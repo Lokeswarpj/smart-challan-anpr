@@ -297,7 +297,8 @@ export default function CreateChallan() {
 
       setSuccess(true);
       setTimeout(() => {
-        navigate('/challans');
+        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        navigate('/dashboard');
       }, 1500);
     } catch (err) {
       setError(err.message || 'Failed to issue challan.');
