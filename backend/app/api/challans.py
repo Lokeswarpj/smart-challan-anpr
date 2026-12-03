@@ -379,14 +379,19 @@ def dispatch_challan(
         )
 
     channel = req.channel.lower()
-    new_status = f"sent_{channel}" if channel in ["email", "sms"] else "sent_both"
+    if channel == "email":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email dispatch is disabled; use SMS dispatch."
+        )
+    new_status = "sent_sms"
     challan.dispatch_status = new_status
 
     target_phone = req.phone_number or (challan.vehicle.owner_phone if challan.vehicle else "")
     dispatch_msg = ""
     is_success = True
 
-    if channel in ["sms", "both"] and target_phone:
+    if target_phone:
         sms_body = (
             f"GOVT OF INDIA - E-CHALLAN: Notice #{challan.challan_number} of INR {challan.fine_amount:.0f} "
             f"issued to vehicle {challan.registration_number} for {challan.violation_title}. "
@@ -397,9 +402,10 @@ def dispatch_challan(
         if sent:
             dispatch_msg = detail
         else:
-            dispatch_msg = f"{detail}. (Note: Fast2SMS requires a one-time INR 100 wallet recharge to unlock automated API sending. Use 'Phone SMS App' or 'WhatsApp' for free instant delivery)."
+            dispatch_msg = f"{detail}. (Ensure FAST2SMS_API_KEY is valid and your Fast2SMS wallet has active balance for live carrier delivery.)"
     else:
-        dispatch_msg = f"Digital notice successfully dispatched via {channel.upper()} to registered contact ({target_phone or 'N/A'})."
+        is_success = False
+        dispatch_msg = "No registered mobile number found for this vehicle. Please enter a 10-digit recipient phone number."
 
     # Log to official Audit Trail
     try:

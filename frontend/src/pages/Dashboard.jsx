@@ -6,7 +6,6 @@ import {
   Filter,
   Download,
   Printer,
-  Mail,
   MessageSquare,
   QrCode,
   Shield,
@@ -17,7 +16,6 @@ import {
   Smartphone,
   Send,
   Copy,
-  ExternalLink,
   Loader2,
   Camera,
   Car,
@@ -169,36 +167,6 @@ export default function Dashboard() {
     navigator.clipboard.writeText(getSmsMessageText(selectedChallan));
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2500);
-  };
-
-  const handleSendWhatsApp = () => {
-    if (!selectedChallan) return;
-    const cleanNumber = (demoPhone || selectedChallan.owner_phone || '')
-      .replace(/[^0-9]/g, '')
-      .replace(/^0+/, '');
-    if (!cleanNumber) {
-      alert('Please enter a recipient phone number for WhatsApp notice.');
-      return;
-    }
-    const finalNumber = cleanNumber.length === 10 ? `91${cleanNumber}` : cleanNumber;
-    const text = encodeURIComponent(getSmsMessageText(selectedChallan));
-    const url = `https://wa.me/${finalNumber}?text=${text}`;
-    window.open(url, '_blank');
-  };
-
-  const handleDirectSms = () => {
-    if (!selectedChallan) return;
-    const cleanNumber = (demoPhone || selectedChallan.owner_phone || '')
-      .replace(/[^0-9]/g, '')
-      .slice(-10);
-    if (!cleanNumber) {
-      alert('Please enter a recipient phone number for SMS notice.');
-      return;
-    }
-    const text = encodeURIComponent(getSmsMessageText(selectedChallan));
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-    const delimiter = isIOS ? '&' : '?';
-    window.location.href = `sms:+91${cleanNumber}${delimiter}body=${text}`;
   };
 
   return (
@@ -548,20 +516,20 @@ export default function Dashboard() {
                 </div>
 
                 {/* Live Demo Trigger */}
-                <div className="pt-2 border-t border-primary/20 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div className="w-full sm:w-auto flex-1 flex items-center gap-2">
+                <div className="pt-2 border-t border-primary/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-shrink-0">
                     <span className="text-xs font-bold text-primary dark:text-white whitespace-nowrap">
                       RECIPIENT PHONE:
                     </span>
                     <input
                       type="text"
-                      placeholder="Enter 10-digit mobile"
+                      placeholder="10-digit mobile"
                       value={demoPhone}
                       onChange={(e) => setDemoPhone(e.target.value)}
-                      className="px-2.5 py-1.5 border border-primary text-xs font-mono w-full max-w-[180px] bg-white dark:bg-surface"
+                      className="px-2.5 py-1.5 border border-primary text-xs font-mono w-36 sm:w-44 min-w-[140px] bg-white dark:bg-surface text-primary dark:text-white"
                     />
                   </div>
-                  <div className="flex flex-wrap gap-2 w-full sm:w-auto justify-end">
+                  <div className="flex flex-wrap gap-2 justify-end">
                     <button
                       type="button"
                       onClick={handleCopySms}
@@ -589,26 +557,6 @@ export default function Dashboard() {
                           <span>DISPATCH CARRIER SMS</span>
                         </>
                       )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleDirectSms}
-                      className="px-3 py-1.5 text-xs font-mono font-bold border border-primary bg-blue-600 text-white hover:bg-blue-700 transition-colors flex items-center gap-1 shadow-brutal-sm cursor-pointer"
-                      title="Open native SMS Messaging app on your phone / PC with pre-filled notice"
-                    >
-                      <Smartphone className="w-3.5 h-3.5" />
-                      PHONE SMS APP
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleSendWhatsApp}
-                      className="px-3 py-1.5 text-xs font-mono font-black border border-primary bg-green-500 text-white hover:bg-green-600 transition-colors flex items-center gap-1 shadow-brutal-sm cursor-pointer"
-                      title="Open WhatsApp notice pre-filled to this number"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      WHATSAPP
                     </button>
                   </div>
                 </div>
@@ -663,9 +611,6 @@ export default function Dashboard() {
                     MARK AS PAID
                   </Button>
                 )}
-                <Button onClick={() => handleDispatch('email')} variant="outline" size="sm" icon={Mail}>
-                  EMAIL DISPATCH
-                </Button>
                 <Button onClick={() => handleDispatch('sms')} variant="outline" size="sm" icon={MessageSquare}>
                   {showSmsPreview ? 'SMS DISPATCHED' : 'SMS DISPATCH'}
                 </Button>

@@ -38,7 +38,7 @@ class ChallanStatusUpdateRequest(BaseModel):
     payment_status: str  # paid, unpaid, disputed
 
 class DispatchRequest(BaseModel):
-    channel: str = "both"  # email, sms, both
+    channel: str = "sms"
     phone_number: Optional[str] = None
 
 class DispatchResponse(BaseModel):

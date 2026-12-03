@@ -24,7 +24,7 @@ export default function Statistics() {
     {
       metric: "100%",
       label: "DIGITAL CHALLAN MGMT",
-      desc: "Instant PDF receipt generation with dynamic payment QR codes, SMS, and email dispatch.",
+      desc: "Instant PDF receipt generation with dynamic payment QR codes and carrier SMS dispatch.",
       icon: Receipt
     }
   ];
