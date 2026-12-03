@@ -576,7 +576,7 @@ def process_and_correct_plate(raw_ocr_text: str, known_plates: Optional[List[str
     # Priority 4: Conforms to standard Indian or Bharat series regex
     # Valid standalone plate (e.g. out-of-state or unregistered car)
     if is_valid_plate(corrected) and not too_many_edits:
-        return corrected, True, 0.95
+        return corrected, True, (1.0 if corrected == cleaned else 0.95)
 
     # Priority 5: If cleaned text was valid without positional modification
     if is_valid_plate(cleaned):

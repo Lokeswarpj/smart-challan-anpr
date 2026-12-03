@@ -27,10 +27,29 @@ export default function ANPRScanner() {
   const [uploadedPreview, setUploadedPreview] = useState(null);
   const [editablePlate, setEditablePlate] = useState('');
   const [isEditing, setIsEditing] = useState(false);
+  const [engineReady, setEngineReady] = useState(true);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    let active = true;
+    let timer = null;
+    const pollWarmup = async () => {
+      const ready = await anprService.getStatus();
+      if (!active) return;
+      setEngineReady(ready);
+      if (!ready) {
+        timer = setTimeout(pollWarmup, 1500);
+      }
+    };
+    pollWarmup();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   // Computes pixel-perfect percentage coordinates bounded to the actual plate
   const boxStyle = React.useMemo(() => {
@@ -149,6 +168,11 @@ export default function ANPRScanner() {
                 <h3 className="font-heading text-lg text-primary dark:text-white">
                   OPTICAL SENSOR VIEWPORT
                 </h3>
+                {!engineReady && (
+                  <span className="ml-2 px-2 py-0.5 bg-accent/25 border border-primary text-[10px] font-mono font-bold uppercase animate-pulse">
+                    WARMING AI ENGINE...
+                  </span>
+                )}
               </div>
               <label className="cursor-pointer">
                 <input

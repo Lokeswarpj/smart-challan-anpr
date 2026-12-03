@@ -6,12 +6,21 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 from app.db.session import get_db
 from app.db.models import Vehicle, AuditLog, Officer
-from app.services.anpr_service import anpr_service
+from app.services.anpr_service import anpr_service, is_anpr_ready, get_anpr_service
 from app.schemas.anpr import ANPRDetectResponse, ProcessingStage, BoundingBox
 from app.api.dependencies import get_optional_officer
 from app.api.vehicles import build_vehicle_response
 
 router = APIRouter(prefix="/anpr", tags=["ANPR Computer Vision"])
+
+@router.get("/status")
+async def get_anpr_status():
+    return {"ready": is_anpr_ready()}
+
+@router.post("/warmup")
+async def warmup_anpr_models():
+    await run_in_threadpool(get_anpr_service)
+    return {"ready": is_anpr_ready()}
 
 @router.post("/detect", response_model=ANPRDetectResponse)
 async def detect_license_plate(

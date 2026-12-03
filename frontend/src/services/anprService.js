@@ -1,6 +1,15 @@
 import apiClient from './apiClient';
 
 export const anprService = {
+  async getStatus() {
+    try {
+      const response = await apiClient.get('/anpr/status', { timeout: 5000 });
+      return Boolean(response.data?.ready);
+    } catch {
+      return true;
+    }
+  },
+
   async detectPlate(imageFile) {
     const formData = new FormData();
     formData.append('image', imageFile);

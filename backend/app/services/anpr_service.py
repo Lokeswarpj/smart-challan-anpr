@@ -8,23 +8,29 @@ import time
 import base64
 import os
 import re
+import threading
 import cv2
 import numpy as np
 import easyocr
 import torch
 from typing import Dict, Any, Optional, List, Union, Tuple
 from app.services.anpr_detector import PlateDetector
-from app.services.cv_preprocessor import preprocess_plate
-from app.services.regex_service import process_and_correct_plate, INDIAN_STATE_CODES
+from app.services.cv_preprocessor import preprocess_plate, build_contrast_clahe_strip
+from app.services.regex_service import process_and_correct_plate, clean_ocr_text, is_valid_plate, INDIAN_STATE_CODES
+
+_init_lock = threading.RLock()
 
 class ANPRService:
     _instance = None
 
     def __new__(cls, *args, **kwargs):
-        # Singleton pattern to avoid re-initializing heavy neural networks on every request
+        # Thread-safe singleton pattern to avoid re-initializing heavy neural networks on every request
         if cls._instance is None:
-            cls._instance = super(ANPRService, cls).__new__(cls)
-            cls._instance._initialized = False
+            with _init_lock:
+                if cls._instance is None:
+                    cls._instance = super(ANPRService, cls).__new__(cls)
+                    cls._instance._initialized = False
+                    cls._instance._warmed_up = False
         return cls._instance
 
     def __init__(self, yolo_weights: Optional[str] = None):
@@ -61,8 +67,102 @@ class ANPRService:
         else:
             self.ocr_reader = easyocr.Reader(['en'], gpu=self.use_gpu)
 
+        # Warm up both neural models with tiny dummy inference so PyTorch/MKL-DNN
+        # compiles operators in the background before the user's very first scan.
+        try:
+            dummy_det = np.zeros((160, 320, 3), dtype=np.uint8)
+            self.detector.model.predict(dummy_det, conf=0.25, verbose=False)
+            dummy_ocr = np.full((48, 160, 3), 240, dtype=np.uint8)
+            self.ocr_reader.readtext(
+                dummy_ocr,
+                allowlist='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                paragraph=False,
+                detail=1
+            )
+        except Exception as warm_err:
+            print(f"[ANPRService] Warm-up warning: {warm_err}")
+
+        self._warmed_up = True
         self._initialized = True
         print("[ANPRService] ANPR Vision Pipeline Ready.")
+
+    def _disambiguate_digit_positions(
+        self,
+        plate_strip: np.ndarray,
+        raw_text: str,
+        final_plate: str,
+        known_plates: Optional[List[str]] = None
+    ) -> str:
+        """
+        When whole-line OCR reads a letter lookalike (e.g. L/I/A -> 4 or 1) at a mandatory
+        digit slot, re-evaluates only those isolated character crops with a digits-only CRNN
+        allowlist so English word priors cannot corrupt digits (e.g. KA41 vs KA11).
+        """
+        if not final_plate or len(final_plate) not in (9, 10):
+            return final_plate
+        if known_plates and final_plate in known_plates:
+            return final_plate
+
+        raw_clean = clean_ocr_text(raw_text)
+        if len(raw_clean) != len(final_plate):
+            return final_plate
+
+        is_bh = len(final_plate) >= 8 and final_plate[2:4] == "BH"
+        digit_indices = ([0, 1] if is_bh else [2, 3]) + list(range(len(final_plate) - 4, len(final_plate)))
+        ambiguous_letters = {'L', 'I', 'T', 'J', 'A', 'H', 'G', 'B', 'S', 'Z', 'O', 'D', 'Q'}
+        flagged = [i for i in digit_indices if raw_clean[i] in ambiguous_letters]
+        if not flagged:
+            return final_plate
+
+        try:
+            gray = cv2.cvtColor(plate_strip, cv2.COLOR_BGR2GRAY) if len(plate_strip.shape) == 3 else plate_strip
+            sh, sw = gray.shape
+            _, th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+            num_labels, _, stats, _ = cv2.connectedComponentsWithStats(th)
+
+            boxes = []
+            for lbl in range(1, num_labels):
+                x, y, bw, bh, area = stats[lbl]
+                if bh >= sh * 0.34 and bh <= sh * 0.88 and bw >= 4 and area >= 30:
+                    boxes.append((int(x), int(y), int(bw), int(bh)))
+
+            boxes.sort(key=lambda b: b[0])
+            # Trim tiny far-left IND logo artifacts if component count exceeds plate length
+            if len(boxes) > len(final_plate):
+                boxes = [b for b in boxes if b[0] > int(sw * 0.05)]
+                if len(boxes) > len(final_plate):
+                    boxes = boxes[-len(final_plate):]
+
+            if len(boxes) != len(final_plate):
+                return final_plate
+
+            med_bw = float(np.median([b[2] for b in boxes]))
+            chars = list(final_plate)
+            for idx in flagged:
+                x, y, bw, bh = boxes[idx]
+                ch_im = gray[max(0, y - 3):min(sh, y + bh + 3), max(0, x - 3):min(sw, x + bw + 3)]
+                if ch_im.size == 0:
+                    continue
+                bg_val = int(np.percentile(ch_im, 90))
+                ch_pad = cv2.copyMakeBorder(ch_im, 8, 8, 10, 10, cv2.BORDER_CONSTANT, value=bg_val)
+                rec = self.ocr_reader.recognize(ch_pad, allowlist='0123456789', detail=1)
+                if not rec:
+                    continue
+                pred_digit, pred_conf = rec[0][1].strip(), float(rec[0][2])
+                if len(pred_digit) == 1 and pred_digit.isdigit() and pred_digit != chars[idx]:
+                    width_ratio = bw / max(1.0, med_bw)
+                    if pred_digit == '4' and raw_clean[idx] in ('L', 'A', 'H') and width_ratio >= 0.72 and pred_conf >= 0.20:
+                        chars[idx] = '4'
+                    elif pred_conf >= 0.65 and (pred_digit != '1' or width_ratio < 0.75):
+                        chars[idx] = pred_digit
+
+            updated = "".join(chars)
+            if updated != final_plate and is_valid_plate(updated):
+                return updated
+        except Exception as err:
+            print(f"[ANPRService] Digit disambiguation skipped: {err}")
+
+        return final_plate
 
     def run_ocr(self, preprocessed_images: List[np.ndarray], known_plates: Optional[List[str]] = None) -> Tuple[str, float]:
         """
@@ -218,22 +318,23 @@ class ANPRService:
                                 continue
 
                             # Scoring priorities:
+                            # Bonus when raw OCR already matches valid format with minimal or no edits
+                            exact_clean_bonus = 0.6 if mod == 1.0 else 0.0
                             length_bonus = 1.5 if (len(corrected) == 10 or (len(corrected) == 9 and len(corrected) > 3 and corrected[2].isdigit())) else 0.0
                             cmvr_bonus = 1.0 if (len(corrected) >= 6 and 'O' not in corrected[4:6]) else 0.0
                             
-                            priority_score = (avg_conf * mod) + (3.0 if is_valid else 0.0) + length_bonus + cmvr_bonus
+                            priority_score = (avg_conf * mod) + (3.0 if is_valid else 0.0) + length_bonus + cmvr_bonus + exact_clean_bonus
 
                             if priority_score > best_score:
                                 best_score = priority_score
                                 best_text = cand_text
                                 best_conf = avg_conf
 
-                            # EARLY EXIT: Exit immediately once a pass produces a DB-matched plate (even at moderate OCR conf)
-                            # or a high-confidence valid Indian/BH registration plate (9-10 chars).
+                            # EARLY EXIT: Exit immediately on DB-matched plate or high-confidence unmutated read.
+                            # Mutated reads (mod < 1.0) continue so contrast-enhanced passes can compete fairly.
                             if is_valid and cmvr_bonus > 0 and len(corrected) >= 9 and (
                                 (is_db_match and avg_conf >= 0.45) or
-                                (mod == 1.0 and avg_conf >= 0.65) or
-                                (mod >= 0.95 and avg_conf >= 0.68)
+                                (mod == 1.0 and avg_conf >= 0.68)
                             ):
                                 return best_text, best_conf
             except Exception as e:
@@ -340,19 +441,20 @@ class ANPRService:
             t2 = time.perf_counter()
             # Clean bright margin prevents edge digits/letters from touching crop boundary
             padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
-            enhanced_gray, binarized = preprocess_plate(padded_crop)
+            clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=64)
             gray_cand = cv2.cvtColor(padded_crop, cv2.COLOR_BGR2GRAY) if len(padded_crop.shape) == 3 else padded_crop
             norm_gray = cv2.normalize(gray_cand, None, 0, 255, cv2.NORM_MINMAX)
             gamma_img = (np.power(norm_gray / 255.0, 0.75) * 255.0).astype(np.uint8)
             h, w = cand_crop_resized.shape[:2]
-            # Focused non-redundant passes: padded color, gamma-normalized midtones, deskewed/sharpened, and HSRP-trimmed
-            ocr_images = [padded_crop, gamma_img, enhanced_gray]
+            # 4 focused passes: CLAHE strip first for shadowed plates, raw padded, gamma midtones, HSRP-trimmed (or binarized)
+            ocr_images = [clahe_strip, padded_crop, gamma_img]
             if w > 80:
                 hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
                 hsrp_trimmed_pad = cv2.copyMakeBorder(hsrp_trimmed, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
                 enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed_pad)
                 ocr_images.append(enhanced_trimmed)
             else:
+                _, binarized = preprocess_plate(padded_crop)
                 ocr_images.append(binarized)
             t_prep_total += (time.perf_counter() - t2) * 1000
 
@@ -362,6 +464,8 @@ class ANPRService:
 
             t4 = time.perf_counter()
             final_plate, is_valid, conf_mod = process_and_correct_plate(raw_ocr_text, known_plates)
+            if is_valid and final_plate:
+                final_plate = self._disambiguate_digit_positions(clahe_strip, raw_ocr_text, final_plate, known_plates)
             t_regex_total += (time.perf_counter() - t4) * 1000
 
             # Candidate Scoring:
@@ -480,8 +584,13 @@ _global_anpr_instance = None
 def get_anpr_service() -> ANPRService:
     global _global_anpr_instance
     if _global_anpr_instance is None:
-        _global_anpr_instance = ANPRService()
+        with _init_lock:
+            if _global_anpr_instance is None:
+                _global_anpr_instance = ANPRService()
     return _global_anpr_instance
+
+def is_anpr_ready() -> bool:
+    return bool(_global_anpr_instance is not None and getattr(_global_anpr_instance, "_warmed_up", False))
 
 class LazyANPRServiceProxy:
     def __getattr__(self, name):

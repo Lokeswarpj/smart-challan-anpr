@@ -96,6 +96,7 @@ def root():
 
 @app.get("/health")
 def health_check():
+    from app.services.anpr_service import is_anpr_ready
     db_status = "healthy"
     try:
         db = SessionLocal()
@@ -110,7 +111,8 @@ def health_check():
             "type": active_db_type,
             "status": db_status
         },
-        "engine": "PyTorch + EasyOCR + YOLOv8"
+        "engine": "PyTorch + EasyOCR + YOLOv8",
+        "anpr_ready": is_anpr_ready()
     }
 
 if __name__ == "__main__":
