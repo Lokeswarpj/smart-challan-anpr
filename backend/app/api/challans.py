@@ -323,21 +323,41 @@ def download_challan_receipt(
         }
     )
 
-def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
-    """
-    Sends real carrier SMS using Fast2SMS Gateway (free tier for India).
-    If no FAST2SMS_API_KEY is configured, gracefully reports simulated dispatch.
-    """
-    if not settings.FAST2SMS_API_KEY:
-        return False, "Simulated (Set FAST2SMS_API_KEY in backend/.env for live telecom SMS)"
-
-    clean_digits = "".join(c for c in phone_number if c.isdigit())
+def _normalize_indian_phone(phone_number: str) -> Optional[str]:
+    """Extracts a 10-digit Indian mobile number or returns None if invalid."""
+    clean_digits = "".join(c for c in (phone_number or "") if c.isdigit())
     if len(clean_digits) > 10:
         clean_digits = clean_digits[-10:]
+    return clean_digits if len(clean_digits) == 10 else None
 
-    if len(clean_digits) != 10:
-        return False, f"Invalid 10-digit Indian phone number: '{phone_number}'"
 
+def _send_via_textbee(clean_digits: str, message: str) -> Tuple[bool, str]:
+    """Dispatches SMS via the free TextBee Android SMS Gateway API."""
+    url = "https://api.textbee.dev/api/v1/gateway/send-sms"
+    payload = {
+        "recipients": [f"+91{clean_digits}"],
+        "message": message,
+    }
+    if settings.TEXTBEE_DEVICE_ID.strip():
+        payload["deviceId"] = settings.TEXTBEE_DEVICE_ID.strip()
+
+    headers = {
+        "x-api-key": settings.TEXTBEE_API_KEY.strip(),
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.post(url, json=payload, headers=headers, timeout=10)
+        data = r.json() if r.content else {}
+        if 200 <= r.status_code < 300 and data.get("success", True):
+            return True, f"Real SMS queued/sent to +91 {clean_digits} via TextBee Android Gateway."
+        err_msg = data.get("message") or data.get("error") or f"HTTP {r.status_code}"
+        return False, f"TextBee API notice: {err_msg}"
+    except Exception as e:
+        return False, f"TextBee connection notice: {str(e)}"
+
+
+def _send_via_fast2sms(clean_digits: str, message: str) -> Tuple[bool, str]:
+    """Dispatches SMS via Fast2SMS Bulk V2 API."""
     try:
         url = "https://www.fast2sms.com/dev/bulkV2"
         payload = {
@@ -354,15 +374,29 @@ def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
         data = r.json()
         if data.get("return") is True:
             return True, f"Real carrier SMS delivered to +91 {clean_digits} via Fast2SMS (ID: {data.get('request_id', 'OK')})"
-        else:
-            raw_msg = data.get("message", "Unknown gateway response")
-            if isinstance(raw_msg, list):
-                err_msg = raw_msg[0] if raw_msg else "Unknown error"
-            else:
-                err_msg = str(raw_msg)
-            return False, f"Fast2SMS API notice: {err_msg}"
+        raw_msg = data.get("message", "Unknown gateway response")
+        err_msg = raw_msg[0] if isinstance(raw_msg, list) and raw_msg else str(raw_msg)
+        return False, f"Fast2SMS API notice: {err_msg}"
     except Exception as e:
         return False, f"SMS Gateway connection notice: {str(e)}"
+
+
+def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
+    """
+    Sends real carrier SMS using TextBee (free Android SIM gateway) if configured,
+    falling back to Fast2SMS if configured.
+    """
+    clean_digits = _normalize_indian_phone(phone_number)
+    if not clean_digits:
+        return False, f"Invalid 10-digit Indian phone number: '{phone_number}'"
+
+    if settings.TEXTBEE_API_KEY.strip():
+        return _send_via_textbee(clean_digits, message)
+
+    if settings.FAST2SMS_API_KEY.strip():
+        return _send_via_fast2sms(clean_digits, message)
+
+    return False, "No SMS gateway configured. Set TEXTBEE_API_KEY (free at textbee.dev) in backend/.env."
 
 @router.post("/{challan_id}/dispatch", response_model=DispatchResponse)
 def dispatch_challan(
@@ -402,7 +436,7 @@ def dispatch_challan(
         if sent:
             dispatch_msg = detail
         else:
-            dispatch_msg = f"{detail}. (Ensure FAST2SMS_API_KEY is valid and your Fast2SMS wallet has active balance for live carrier delivery.)"
+            dispatch_msg = f"{detail} (Add TEXTBEE_API_KEY & TEXTBEE_DEVICE_ID in backend/.env from textbee.dev for free Android SIM SMS delivery.)"
     else:
         is_success = False
         dispatch_msg = "No registered mobile number found for this vehicle. Please enter a 10-digit recipient phone number."

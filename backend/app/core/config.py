@@ -29,7 +29,9 @@ class Settings:
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 12  # 12 hours for officer shift
     
-    # SMS Gateway (Fast2SMS for Indian Carrier Delivery)
+    # SMS Gateway (TextBee free Android gateway primary, Fast2SMS optional fallback)
+    TEXTBEE_API_KEY: str = os.getenv("TEXTBEE_API_KEY", "")
+    TEXTBEE_DEVICE_ID: str = os.getenv("TEXTBEE_DEVICE_ID", "")
     FAST2SMS_API_KEY: str = os.getenv("FAST2SMS_API_KEY", "")
 
     # Storage
