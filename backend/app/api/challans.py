@@ -331,6 +331,27 @@ def _normalize_indian_phone(phone_number: str) -> Optional[str]:
     return clean_digits if len(clean_digits) == 10 else None
 
 
+def _send_via_traccar(clean_digits: str, message: str) -> Tuple[bool, str]:
+    """Dispatches SMS via Traccar SMS Gateway (Play Store app Local Service or Cloud Relay)."""
+    url = settings.TRACCAR_SMS_URL.strip()
+    payload = {
+        "to": f"+91{clean_digits}",
+        "message": message,
+    }
+    headers = {"Content-Type": "application/json"}
+    if settings.TRACCAR_SMS_TOKEN.strip():
+        headers["Authorization"] = settings.TRACCAR_SMS_TOKEN.strip()
+
+    try:
+        r = requests.post(url, json=payload, headers=headers, timeout=10)
+        if 200 <= r.status_code < 300:
+            return True, f"Real SMS delivered to +91 {clean_digits} via Traccar SMS Gateway."
+        err_detail = r.text.strip() if r.text else f"HTTP {r.status_code}"
+        return False, f"Traccar Gateway notice ({r.status_code}): {err_detail}"
+    except Exception as e:
+        return False, f"Traccar Gateway unreachable at {url}: {str(e)}"
+
+
 def _send_via_textbee(clean_digits: str, message: str) -> Tuple[bool, str]:
     """Dispatches SMS via the free TextBee Android SMS Gateway API."""
     url = "https://api.textbee.dev/api/v1/gateway/send-sms"
@@ -383,12 +404,15 @@ def _send_via_fast2sms(clean_digits: str, message: str) -> Tuple[bool, str]:
 
 def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
     """
-    Sends real carrier SMS using TextBee (free Android SIM gateway) if configured,
-    falling back to Fast2SMS if configured.
+    Sends real carrier SMS using Traccar SMS Gateway (Play Store app) if configured,
+    falling back to TextBee or Fast2SMS if configured.
     """
     clean_digits = _normalize_indian_phone(phone_number)
     if not clean_digits:
         return False, f"Invalid 10-digit Indian phone number: '{phone_number}'"
+
+    if settings.TRACCAR_SMS_URL.strip():
+        return _send_via_traccar(clean_digits, message)
 
     if settings.TEXTBEE_API_KEY.strip():
         return _send_via_textbee(clean_digits, message)
@@ -396,7 +420,7 @@ def send_carrier_sms(phone_number: str, message: str) -> Tuple[bool, str]:
     if settings.FAST2SMS_API_KEY.strip():
         return _send_via_fast2sms(clean_digits, message)
 
-    return False, "No SMS gateway configured. Set TEXTBEE_API_KEY (free at textbee.dev) in backend/.env."
+    return False, "No SMS gateway configured. Set TRACCAR_SMS_URL and TRACCAR_SMS_TOKEN in backend/.env."
 
 @router.post("/{challan_id}/dispatch", response_model=DispatchResponse)
 def dispatch_challan(
@@ -436,7 +460,7 @@ def dispatch_challan(
         if sent:
             dispatch_msg = detail
         else:
-            dispatch_msg = f"{detail} (Add TEXTBEE_API_KEY & TEXTBEE_DEVICE_ID in backend/.env from textbee.dev for free Android SIM SMS delivery.)"
+            dispatch_msg = f"{detail} (Set TRACCAR_SMS_URL & TRACCAR_SMS_TOKEN in backend/.env using the Traccar SMS Gateway Play Store app for free SIM delivery.)"
     else:
         is_success = False
         dispatch_msg = "No registered mobile number found for this vehicle. Please enter a 10-digit recipient phone number."

@@ -29,7 +29,9 @@ class Settings:
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 12  # 12 hours for officer shift
     
-    # SMS Gateway (TextBee free Android gateway primary, Fast2SMS optional fallback)
+    # SMS Gateway (Traccar Play Store app primary, TextBee / Fast2SMS optional)
+    TRACCAR_SMS_URL: str = os.getenv("TRACCAR_SMS_URL", "")
+    TRACCAR_SMS_TOKEN: str = os.getenv("TRACCAR_SMS_TOKEN", "")
     TEXTBEE_API_KEY: str = os.getenv("TEXTBEE_API_KEY", "")
     TEXTBEE_DEVICE_ID: str = os.getenv("TEXTBEE_DEVICE_ID", "")
     FAST2SMS_API_KEY: str = os.getenv("FAST2SMS_API_KEY", "")
