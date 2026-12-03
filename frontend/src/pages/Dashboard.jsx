@@ -68,7 +68,7 @@ export default function Dashboard() {
       setDemoPhone(p);
       setSmsResult(null);
     }
-  }, [selectedChallan]);
+  }, [selectedChallan?.id]);
 
   // Derive scoped citations based on department-wide Central Station vs personal Officer records
   const scopedChallans = React.useMemo(() => {
@@ -374,7 +374,6 @@ export default function Dashboard() {
                       onClick={() => {
                         setSelectedChallan(c);
                         setShowSmsPreview(false);
-                        setDemoPhone(c.owner_phone || '');
                       }}
                       variant="outline"
                       size="xs"
