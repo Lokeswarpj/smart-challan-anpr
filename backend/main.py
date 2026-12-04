@@ -108,7 +108,7 @@ def health_check():
             "type": active_db_type,
             "status": db_status
         },
-        "engine": "PyTorch + EasyOCR + YOLOv8",
+        "engine": "PyTorch + YOLOv8 + fast-plate-ocr (ONNX) + EasyOCR",
         "anpr_ready": is_anpr_ready()
     }
 

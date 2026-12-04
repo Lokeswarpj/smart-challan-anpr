@@ -10,6 +10,7 @@ psycopg2-binary>=2.9.9
 
 # Computer Vision & OCR
 ultralytics>=8.1.0
+fast-plate-ocr[onnx]>=1.0.0
 easyocr>=1.7.1
 opencv-python-headless>=4.8.0
 torch>=2.0.0

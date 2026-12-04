@@ -13,6 +13,10 @@ import cv2
 import numpy as np
 import easyocr
 import torch
+try:
+    from fast_plate_ocr import LicensePlateRecognizer
+except Exception:
+    LicensePlateRecognizer = None
 from typing import Dict, Any, Optional, List, Union, Tuple
 from app.services.anpr_detector import PlateDetector
 from app.services.cv_preprocessor import preprocess_plate, build_contrast_clahe_strip
@@ -49,7 +53,17 @@ class ANPRService:
         # 1. YOLOv8 Plate Detector
         self.detector = PlateDetector(weights_path=yolo_weights)
 
-        # 2. EasyOCR Reader (English alphanumeric whitelist, local offline models)
+        # 2. Dedicated ONNX License-Plate OCR (fast primary engine for real HSRP/BH plates)
+        self.plate_ocr = None
+        if LicensePlateRecognizer is not None:
+            try:
+                print("[ANPRService] Initializing fast-plate-ocr ONNX Recognizer...")
+                self.plate_ocr = LicensePlateRecognizer('cct-s-v2-global-model')
+            except Exception as plate_err:
+                print(f"[ANPRService] fast-plate-ocr notice (falling back to EasyOCR): {plate_err}")
+                self.plate_ocr = None
+
+        # 3. EasyOCR Reader (English alphanumeric whitelist, local offline fallback/consensus)
         print("[ANPRService] Initializing EasyOCR Reader...")
         base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         model_dir = os.path.join(base_dir, ".EasyOCR", "model")
@@ -67,12 +81,14 @@ class ANPRService:
         else:
             self.ocr_reader = easyocr.Reader(['en'], gpu=self.use_gpu)
 
-        # Warm up both neural models with tiny dummy inference so PyTorch/MKL-DNN
-        # compiles operators in the background before the user's very first scan.
+        # Warm up neural models with tiny dummy inference so ONNX/PyTorch operators
+        # compile in the background before the user's very first scan.
         try:
             dummy_det = np.zeros((160, 320, 3), dtype=np.uint8)
             self.detector.model.predict(dummy_det, conf=0.25, verbose=False)
             dummy_ocr = np.full((48, 160, 3), 240, dtype=np.uint8)
+            if self.plate_ocr is not None:
+                self.plate_ocr.run(dummy_ocr, return_confidence=True)
             self.ocr_reader.readtext(
                 dummy_ocr,
                 allowlist='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
@@ -163,6 +179,69 @@ class ANPRService:
             print(f"[ANPRService] Digit disambiguation skipped: {err}")
 
         return final_plate
+
+    def _run_plate_ocr_variants(
+        self,
+        cand_crop: np.ndarray,
+        known_plates: Optional[List[str]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Runs dedicated fast-plate-ocr ONNX inference on raw and tight-cropped views (~25-40ms).
+        Returns the highest-scoring decoded plate dict or None if unavailable.
+        """
+        if self.plate_ocr is None or cand_crop is None or cand_crop.size == 0:
+            return None
+
+        views = [cand_crop]
+        gray = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
+        my = np.where(gray.mean(axis=1) > 45)[0]
+        mx = np.where(gray.mean(axis=0) > 45)[0]
+        if len(my) >= 12 and len(mx) >= 30:
+            tight = cand_crop[my[0]:my[-1] + 1, mx[0]:mx[-1] + 1]
+            if tight.shape[0] >= cand_crop.shape[0] * 0.55 and tight.shape[1] >= cand_crop.shape[1] * 0.65:
+                if tight.shape != cand_crop.shape:
+                    views.append(tight)
+
+        best = None
+        best_score = -999.0
+        for view in views:
+            try:
+                rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB) if len(view.shape) == 3 else cv2.cvtColor(view, cv2.COLOR_GRAY2RGB)
+                preds = self.plate_ocr.run(rgb, return_confidence=True)
+                if not preds:
+                    continue
+                pred = preds[0]
+                raw_plate = (pred.plate or "").replace("_", "").replace(" ", "").upper()
+                if len(raw_plate) < 7:
+                    continue
+                probs = np.asarray(pred.char_probs, dtype=np.float32) if pred.char_probs is not None else np.array([], dtype=np.float32)
+                mean_conf = float(np.mean(probs)) if probs.size > 0 else 0.0
+                min_conf = float(np.min(probs)) if probs.size > 0 else 0.0
+
+                corrected, is_valid, mod = process_and_correct_plate(raw_plate, known_plates)
+                is_db_match = bool(known_plates and corrected in known_plates)
+                score = (
+                    (12.0 if is_valid else 0.0)
+                    + (2.0 if is_db_match else 0.0)
+                    + (1.2 if mod == 1.0 else 0.0)
+                    + (mean_conf * 2.5)
+                    + min_conf
+                )
+                if score > best_score:
+                    best_score = score
+                    best = {
+                        "raw": raw_plate,
+                        "plate": corrected,
+                        "is_valid": is_valid,
+                        "mod": mod,
+                        "mean_conf": mean_conf,
+                        "min_conf": min_conf,
+                        "is_db_match": is_db_match,
+                    }
+            except Exception:
+                continue
+
+        return best
 
     def run_ocr(self, preprocessed_images: List[np.ndarray], known_plates: Optional[List[str]] = None) -> Tuple[str, float]:
         """
@@ -438,35 +517,67 @@ class ANPRService:
             else:
                 cand_crop_resized = cand_crop
 
-            t2 = time.perf_counter()
-            # Clean bright margin prevents edge digits/letters from touching crop boundary
-            padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
-            clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=64)
-            gray_cand = cv2.cvtColor(padded_crop, cv2.COLOR_BGR2GRAY) if len(padded_crop.shape) == 3 else padded_crop
-            norm_gray = cv2.normalize(gray_cand, None, 0, 255, cv2.NORM_MINMAX)
-            gamma_img = (np.power(norm_gray / 255.0, 0.75) * 255.0).astype(np.uint8)
-            h, w = cand_crop_resized.shape[:2]
-            # 4 focused passes: CLAHE strip first for shadowed plates, raw padded, gamma midtones, HSRP-trimmed (or binarized)
-            ocr_images = [clahe_strip, padded_crop, gamma_img]
-            if w > 80:
-                hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
-                hsrp_trimmed_pad = cv2.copyMakeBorder(hsrp_trimmed, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
-                enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed_pad)
-                ocr_images.append(enhanced_trimmed)
+            # Fast primary pass: dedicated license-plate ONNX recognizer (~25-45ms)
+            t_onnx = time.perf_counter()
+            onnx_res = self._run_plate_ocr_variants(cand_crop, known_plates)
+            onnx_ms = (time.perf_counter() - t_onnx) * 1000
+
+            onnx_fast_accept = bool(
+                onnx_res
+                and onnx_res["is_valid"]
+                and (
+                    (onnx_res["is_db_match"] and onnx_res["mean_conf"] >= 0.85 and onnx_res["min_conf"] >= 0.65)
+                    or (onnx_res["mod"] == 1.0 and onnx_res["mean_conf"] >= 0.92 and onnx_res["min_conf"] >= 0.78)
+                )
+            )
+
+            if onnx_fast_accept:
+                t_prep_total += 0.5
+                t_ocr_total += onnx_ms
+                raw_ocr_text = onnx_res["raw"]
+                ocr_conf = onnx_res["mean_conf"]
+                final_plate = onnx_res["plate"]
+                is_valid = True
+                conf_mod = onnx_res["mod"]
             else:
-                _, binarized = preprocess_plate(padded_crop)
-                ocr_images.append(binarized)
-            t_prep_total += (time.perf_counter() - t2) * 1000
+                t2 = time.perf_counter()
+                # Clean bright margin prevents edge digits/letters from touching crop boundary
+                padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
+                clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=64)
+                gray_cand = cv2.cvtColor(padded_crop, cv2.COLOR_BGR2GRAY) if len(padded_crop.shape) == 3 else padded_crop
+                norm_gray = cv2.normalize(gray_cand, None, 0, 255, cv2.NORM_MINMAX)
+                gamma_img = (np.power(norm_gray / 255.0, 0.75) * 255.0).astype(np.uint8)
+                h, w = cand_crop_resized.shape[:2]
+                # 4 focused passes: CLAHE strip first for shadowed plates, raw padded, gamma midtones, HSRP-trimmed (or binarized)
+                ocr_images = [clahe_strip, padded_crop, gamma_img]
+                if w > 80:
+                    hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
+                    hsrp_trimmed_pad = cv2.copyMakeBorder(hsrp_trimmed, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
+                    enhanced_trimmed, _ = preprocess_plate(hsrp_trimmed_pad)
+                    ocr_images.append(enhanced_trimmed)
+                else:
+                    _, binarized = preprocess_plate(padded_crop)
+                    ocr_images.append(binarized)
+                t_prep_total += (time.perf_counter() - t2) * 1000
 
-            t3 = time.perf_counter()
-            raw_ocr_text, ocr_conf = self.run_ocr(ocr_images, known_plates)
-            t_ocr_total += (time.perf_counter() - t3) * 1000
+                t3 = time.perf_counter()
+                raw_ocr_text, ocr_conf = self.run_ocr(ocr_images, known_plates)
+                t_ocr_total += onnx_ms + (time.perf_counter() - t3) * 1000
 
-            t4 = time.perf_counter()
-            final_plate, is_valid, conf_mod = process_and_correct_plate(raw_ocr_text, known_plates)
-            if is_valid and final_plate:
-                final_plate = self._disambiguate_digit_positions(clahe_strip, raw_ocr_text, final_plate, known_plates)
-            t_regex_total += (time.perf_counter() - t4) * 1000
+                t4 = time.perf_counter()
+                final_plate, is_valid, conf_mod = process_and_correct_plate(raw_ocr_text, known_plates)
+                if is_valid and final_plate:
+                    final_plate = self._disambiguate_digit_positions(clahe_strip, raw_ocr_text, final_plate, known_plates)
+
+                # Hybrid fallback: if ONNX produced a solid valid plate where EasyOCR struggled, prefer ONNX
+                if onnx_res and onnx_res["is_valid"] and onnx_res["mean_conf"] >= 0.80:
+                    if (not is_valid) or (ocr_conf < 0.65 and onnx_res["mean_conf"] >= 0.84 and onnx_res["mod"] == 1.0):
+                        raw_ocr_text = onnx_res["raw"]
+                        ocr_conf = onnx_res["mean_conf"]
+                        final_plate = onnx_res["plate"]
+                        is_valid = True
+                        conf_mod = onnx_res["mod"]
+                t_regex_total += (time.perf_counter() - t4) * 1000
 
             # Candidate Scoring:
             gray_cand = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
