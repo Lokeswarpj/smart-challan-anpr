@@ -19,7 +19,7 @@ except Exception:
     LicensePlateRecognizer = None
 from typing import Dict, Any, Optional, List, Union, Tuple
 from app.services.anpr_detector import PlateDetector
-from app.services.cv_preprocessor import preprocess_plate, build_contrast_clahe_strip
+from app.services.cv_preprocessor import preprocess_plate, build_contrast_clahe_strip, deskew_plate
 from app.services.regex_service import process_and_correct_plate, clean_ocr_text, is_valid_plate, INDIAN_STATE_CODES
 
 _init_lock = threading.RLock()
@@ -177,6 +177,117 @@ class ANPRService:
                 return updated
         except Exception as err:
             print(f"[ANPRService] Digit disambiguation skipped: {err}")
+
+        return final_plate
+
+    def _disambiguate_mw_positions(
+        self,
+        cand_crop: np.ndarray,
+        final_plate: str,
+        known_plates: Optional[List[str]] = None
+    ) -> str:
+        """
+        Resolves M <-> W OCR confusions in series letters [4:-4] on any Indian plate using
+        scale-invariant center stroke distribution (M has upper-half center V, W has lower-half
+        center V) combined with 180-degree rotational CRNN symmetry.
+        """
+        if not final_plate or len(final_plate) not in (9, 10):
+            return final_plate
+        if known_plates and final_plate in known_plates:
+            return final_plate
+
+        series_indices = [i for i in range(4, len(final_plate) - 4) if final_plate[i] in ('M', 'W')]
+        if not series_indices or cand_crop is None or cand_crop.size == 0:
+            return final_plate
+
+        try:
+            ch, cw = cand_crop.shape[:2]
+            if ch <= 0 or cw <= 0:
+                return final_plate
+            aspect = cw / float(ch)
+            is_twoline = aspect <= 2.45
+            if is_twoline and ch >= 40:
+                g0 = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
+                p2_0, p98_0 = np.percentile(g0, (2, 98))
+                st0 = np.clip((g0.astype(np.float32) - p2_0) * (255.0 / max(1.0, p98_0 - p2_0)), 0, 255).astype(np.uint8)
+                _, inv0 = cv2.threshold(st0, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+                ys_s, ys_e = int(ch * 0.35), int(ch * 0.65)
+                split_y = ys_s + int(np.argmin(inv0.mean(axis=1)[ys_s:ys_e]))
+                work_crop = cand_crop[max(0, split_y - 2):, :]
+            else:
+                work_crop = cand_crop
+
+            desk = deskew_plate(work_crop)
+            g = cv2.cvtColor(desk, cv2.COLOR_BGR2GRAY) if len(desk.shape) == 3 else desk
+            sc = 64.0 / max(1, g.shape[0])
+            g = cv2.resize(g, (max(80, int(g.shape[1] * sc)), 64), interpolation=cv2.INTER_CUBIC)
+            p2, p98 = np.percentile(g, (2, 98))
+            st = np.clip((g.astype(np.float32) - p2) * (255.0 / max(1.0, p98 - p2)), 0, 255).astype(np.uint8)
+            sh, sw = st.shape
+
+            # Only trim top 14% on 1-line plates where bumper emblem padding can sit above plate frame
+            top_trim = 0.04 if is_twoline else 0.14
+            sub = st[int(sh * top_trim):int(sh * 0.94), int(sw * 0.03):int(sw * 0.97)]
+            if sub.size == 0:
+                return final_plate
+            wh, ww = sub.shape
+            inv = cv2.adaptiveThreshold(sub, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 7)
+            num, _, stats, _ = cv2.connectedComponentsWithStats(inv)
+
+            boxes = []
+            for lbl in range(1, num):
+                x, y, bw, bh, area = stats[lbl]
+                if wh * 0.28 <= bh <= wh * 0.92 and 2 <= bw <= int(ww * 0.22) and area >= 15:
+                    boxes.append((int(x), int(y), int(bw), int(bh)))
+            boxes.sort(key=lambda b: b[0])
+
+            if len(boxes) < 6:
+                return final_plate
+
+            med_h = float(np.median([b[3] for b in boxes]))
+            med_yc = float(np.median([b[1] + b[3] / 2.0 for b in boxes]))
+            boxes = [
+                b for b in boxes
+                if abs((b[1] + b[3] / 2.0) - med_yc) <= med_h * 0.45 and b[3] >= med_h * 0.60
+            ]
+            if len(boxes) < 6:
+                return final_plate
+
+            med_bw = float(np.median([b[2] for b in boxes]))
+            chars = list(final_plate)
+            for idx in series_indices:
+                from_right = len(final_plate) - idx
+                if from_right > len(boxes):
+                    continue
+                x, y, bw, bh = boxes[-from_right]
+                if bw < 4 or bw < med_bw * 0.72:
+                    continue
+                patch = inv[y:y + bh, x:x + bw]
+                ch_n = cv2.resize(patch, (24, 32), interpolation=cv2.INTER_AREA) > 100
+                top_mid = float(ch_n[:10, 7:17].mean())
+                bot_mid = float(ch_n[22:, 7:17].mean())
+                ys = np.where(ch_n[:, 7:17])[0]
+                mid_y = float(np.mean(ys) / 31.0) if len(ys) else 0.5
+                geom_diff = bot_mid - top_mid
+
+                # 180-degree rotational CRNN verification (M rotated 180 deg == W)
+                p_raw = 255 - cv2.copyMakeBorder(patch, 8, 8, 10, 10, cv2.BORDER_CONSTANT, value=0)
+                p_rot = cv2.rotate(p_raw, cv2.ROTATE_180)
+                r180 = self.ocr_reader.recognize(p_rot, allowlist='MW', detail=1)
+                c180 = r180[0][1].strip() if r180 else '?'
+                flip_vote = 'W' if c180 == 'M' else ('M' if c180 == 'W' else '?')
+
+                cur = chars[idx]
+                if cur == 'M' and geom_diff >= 0.16 and mid_y >= 0.53 and (flip_vote == 'W' or geom_diff >= 0.25):
+                    chars[idx] = 'W'
+                elif cur == 'W' and -geom_diff >= 0.16 and mid_y <= 0.47 and (flip_vote == 'M' or -geom_diff >= 0.25):
+                    chars[idx] = 'M'
+
+            updated = "".join(chars)
+            if updated != final_plate and is_valid_plate(updated):
+                return updated
+        except Exception as err:
+            print(f"[ANPRService] M/W disambiguation skipped: {err}")
 
         return final_plate
 
@@ -623,6 +734,9 @@ class ANPRService:
                         is_valid = True
                         conf_mod = onnx_res["mod"]
                 t_regex_total += (time.perf_counter() - t4) * 1000
+
+            if is_valid and final_plate:
+                final_plate = self._disambiguate_mw_positions(cand_crop, final_plate, known_plates)
 
             # Candidate Scoring:
             gray_cand = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
