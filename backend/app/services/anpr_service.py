@@ -195,6 +195,7 @@ class ANPRService:
         views = [cand_crop]
         gray = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
         ch, cw = cand_crop.shape[:2]
+        aspect = cw / float(max(1, ch))
         my = np.where(gray.mean(axis=1) > 45)[0]
         mx = np.where(gray.mean(axis=0) > 45)[0]
         if len(my) >= 12 and len(mx) >= 30:
@@ -203,13 +204,69 @@ class ANPRService:
                 if tight.shape != cand_crop.shape:
                     views.append(tight)
         # Inner plate band strips top/bottom bumper badges (e.g. car model emblems) and thick plate frames
-        if ch >= 36 and cw >= 90 and cw / float(ch) >= 1.6:
+        if ch >= 36 and cw >= 90 and aspect >= 1.6:
             inner_band = cand_crop[int(ch * 0.20):int(ch * 0.90), int(cw * 0.08):int(cw * 0.92)]
             if inner_band.shape[0] >= 18 and inner_band.shape[1] >= 60:
                 views.append(inner_band)
 
         best = None
         best_score = -999.0
+
+        def _consider_candidate(raw_plate: str, mean_conf: float, min_conf: float):
+            nonlocal best, best_score
+            if len(raw_plate) < 7:
+                return
+            corrected, is_valid, mod = process_and_correct_plate(raw_plate, known_plates)
+            is_db_match = bool(known_plates and corrected in known_plates)
+            score = (
+                (12.0 if is_valid else 0.0)
+                + (2.0 if is_db_match else 0.0)
+                + (0.25 if mod == 1.0 else 0.0)
+                + (mean_conf * 3.0)
+                + (min_conf * 1.5)
+            )
+            if score > best_score:
+                best_score = score
+                best = {
+                    "raw": raw_plate,
+                    "plate": corrected,
+                    "is_valid": is_valid,
+                    "mod": mod,
+                    "mean_conf": mean_conf,
+                    "min_conf": min_conf,
+                    "is_db_match": is_db_match,
+                }
+
+        # Two-line / square Indian plates (e.g. 2-wheelers, SUVs): split along horizontal ink valley
+        if ch >= 40 and 0.75 <= aspect <= 2.45:
+            try:
+                p2, p98 = np.percentile(gray, (2, 98))
+                st = np.clip((gray.astype(np.float32) - p2) * (255.0 / max(1.0, p98 - p2)), 0, 255).astype(np.uint8)
+                _, inv = cv2.threshold(st, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+                row_ink = inv.mean(axis=1)
+                y_start, y_end = int(ch * 0.35), int(ch * 0.65)
+                if y_end > y_start:
+                    split_y = y_start + int(np.argmin(row_ink[y_start:y_end]))
+                    top_line = cand_crop[:min(ch, split_y + 2), :]
+                    bot_line = cand_crop[max(0, split_y - 2):, :]
+                    if top_line.shape[0] >= 12 and bot_line.shape[0] >= 12:
+                        top_rgb = cv2.cvtColor(top_line, cv2.COLOR_BGR2RGB) if len(top_line.shape) == 3 else cv2.cvtColor(top_line, cv2.COLOR_GRAY2RGB)
+                        bot_rgb = cv2.cvtColor(bot_line, cv2.COLOR_BGR2RGB) if len(bot_line.shape) == 3 else cv2.cvtColor(bot_line, cv2.COLOR_GRAY2RGB)
+                        tp = self.plate_ocr.run(top_rgb, return_confidence=True)
+                        bp = self.plate_ocr.run(bot_rgb, return_confidence=True)
+                        if tp and bp:
+                            t_raw = (tp[0].plate or "").replace("_", "").replace(" ", "").upper()
+                            b_raw = (bp[0].plate or "").replace("_", "").replace(" ", "").upper()
+                            if len(t_raw) >= 3 and len(b_raw) >= 4:
+                                tp_probs = np.asarray(tp[0].char_probs, dtype=np.float32) if tp[0].char_probs is not None else np.array([], dtype=np.float32)
+                                bp_probs = np.asarray(bp[0].char_probs, dtype=np.float32) if bp[0].char_probs is not None else np.array([], dtype=np.float32)
+                                all_probs = np.concatenate([tp_probs, bp_probs]) if (tp_probs.size > 0 and bp_probs.size > 0) else np.array([], dtype=np.float32)
+                                mean_c = float(np.mean(all_probs)) if all_probs.size > 0 else 0.0
+                                min_c = float(np.min(all_probs)) if all_probs.size > 0 else 0.0
+                                _consider_candidate(t_raw + b_raw, mean_c, min_c)
+            except Exception:
+                pass
+
         for view in views:
             try:
                 rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB) if len(view.shape) == 3 else cv2.cvtColor(view, cv2.COLOR_GRAY2RGB)
@@ -218,32 +275,10 @@ class ANPRService:
                     continue
                 pred = preds[0]
                 raw_plate = (pred.plate or "").replace("_", "").replace(" ", "").upper()
-                if len(raw_plate) < 7:
-                    continue
                 probs = np.asarray(pred.char_probs, dtype=np.float32) if pred.char_probs is not None else np.array([], dtype=np.float32)
                 mean_conf = float(np.mean(probs)) if probs.size > 0 else 0.0
                 min_conf = float(np.min(probs)) if probs.size > 0 else 0.0
-
-                corrected, is_valid, mod = process_and_correct_plate(raw_plate, known_plates)
-                is_db_match = bool(known_plates and corrected in known_plates)
-                score = (
-                    (12.0 if is_valid else 0.0)
-                    + (2.0 if is_db_match else 0.0)
-                    + (1.2 if mod == 1.0 else 0.0)
-                    + (mean_conf * 2.5)
-                    + min_conf
-                )
-                if score > best_score:
-                    best_score = score
-                    best = {
-                        "raw": raw_plate,
-                        "plate": corrected,
-                        "is_valid": is_valid,
-                        "mod": mod,
-                        "mean_conf": mean_conf,
-                        "min_conf": min_conf,
-                        "is_db_match": is_db_match,
-                    }
+                _consider_candidate(raw_plate, mean_conf, min_conf)
             except Exception:
                 continue
 
@@ -550,7 +585,8 @@ class ANPRService:
                 t2 = time.perf_counter()
                 # Clean bright margin prevents edge digits/letters from touching crop boundary
                 padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
-                clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=64)
+                clahe_h = 120 if (ch > 0 and cw / float(ch) <= 2.45) else 64
+                clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=clahe_h)
                 h, w = cand_crop_resized.shape[:2]
                 # 3 focused passes: CLAHE strip, raw padded, HSRP-trimmed (or binarized) for fast CPU fallback
                 ocr_images = [clahe_strip, padded_crop]
