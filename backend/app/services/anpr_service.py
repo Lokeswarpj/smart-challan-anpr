@@ -45,8 +45,8 @@ class ANPRService:
         self.use_gpu = torch.cuda.is_available()
         print(f"[ANPRService] Hardware Acceleration (CUDA): {self.use_gpu}")
 
-        # Optimize PyTorch CPU multi-threading
-        cpu_threads = min(8, max(2, os.cpu_count() or 4))
+        # Balance PyTorch CPU threads so ONNXRuntime and PyTorch do not oversubscribe cores
+        cpu_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
         torch.set_num_threads(cpu_threads)
         print(f"[ANPRService] PyTorch CPU Compute Threads: {cpu_threads}")
 
@@ -194,13 +194,19 @@ class ANPRService:
 
         views = [cand_crop]
         gray = cv2.cvtColor(cand_crop, cv2.COLOR_BGR2GRAY) if len(cand_crop.shape) == 3 else cand_crop
+        ch, cw = cand_crop.shape[:2]
         my = np.where(gray.mean(axis=1) > 45)[0]
         mx = np.where(gray.mean(axis=0) > 45)[0]
         if len(my) >= 12 and len(mx) >= 30:
             tight = cand_crop[my[0]:my[-1] + 1, mx[0]:mx[-1] + 1]
-            if tight.shape[0] >= cand_crop.shape[0] * 0.55 and tight.shape[1] >= cand_crop.shape[1] * 0.65:
+            if tight.shape[0] >= ch * 0.55 and tight.shape[1] >= cw * 0.65:
                 if tight.shape != cand_crop.shape:
                     views.append(tight)
+        # Inner plate band strips top/bottom bumper badges (e.g. car model emblems) and thick plate frames
+        if ch >= 36 and cw >= 90 and cw / float(ch) >= 1.6:
+            inner_band = cand_crop[int(ch * 0.20):int(ch * 0.90), int(cw * 0.08):int(cw * 0.92)]
+            if inner_band.shape[0] >= 18 and inner_band.shape[1] >= 60:
+                views.append(inner_band)
 
         best = None
         best_score = -999.0
@@ -528,6 +534,7 @@ class ANPRService:
                 and (
                     (onnx_res["is_db_match"] and onnx_res["mean_conf"] >= 0.85 and onnx_res["min_conf"] >= 0.65)
                     or (onnx_res["mod"] == 1.0 and onnx_res["mean_conf"] >= 0.92 and onnx_res["min_conf"] >= 0.78)
+                    or (onnx_res["mod"] >= 0.95 and onnx_res["mean_conf"] >= 0.91 and onnx_res["min_conf"] >= 0.62)
                 )
             )
 
@@ -544,12 +551,9 @@ class ANPRService:
                 # Clean bright margin prevents edge digits/letters from touching crop boundary
                 padded_crop = cv2.copyMakeBorder(cand_crop_resized, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
                 clahe_strip = build_contrast_clahe_strip(cand_crop, target_height=64)
-                gray_cand = cv2.cvtColor(padded_crop, cv2.COLOR_BGR2GRAY) if len(padded_crop.shape) == 3 else padded_crop
-                norm_gray = cv2.normalize(gray_cand, None, 0, 255, cv2.NORM_MINMAX)
-                gamma_img = (np.power(norm_gray / 255.0, 0.75) * 255.0).astype(np.uint8)
                 h, w = cand_crop_resized.shape[:2]
-                # 4 focused passes: CLAHE strip first for shadowed plates, raw padded, gamma midtones, HSRP-trimmed (or binarized)
-                ocr_images = [clahe_strip, padded_crop, gamma_img]
+                # 3 focused passes: CLAHE strip, raw padded, HSRP-trimmed (or binarized) for fast CPU fallback
+                ocr_images = [clahe_strip, padded_crop]
                 if w > 80:
                     hsrp_trimmed = cand_crop_resized[:, int(w * 0.10):]
                     hsrp_trimmed_pad = cv2.copyMakeBorder(hsrp_trimmed, 10, 10, 14, 14, cv2.BORDER_CONSTANT, value=(235, 235, 235))
@@ -561,7 +565,8 @@ class ANPRService:
                 t_prep_total += (time.perf_counter() - t2) * 1000
 
                 t3 = time.perf_counter()
-                raw_ocr_text, ocr_conf = self.run_ocr(ocr_images, known_plates)
+                # Skip O(N) fuzzy scan inside EasyOCR multi-pass loop; apply full DB matching once below
+                raw_ocr_text, ocr_conf = self.run_ocr(ocr_images, known_plates=None)
                 t_ocr_total += onnx_ms + (time.perf_counter() - t3) * 1000
 
                 t4 = time.perf_counter()
@@ -569,9 +574,13 @@ class ANPRService:
                 if is_valid and final_plate:
                     final_plate = self._disambiguate_digit_positions(clahe_strip, raw_ocr_text, final_plate, known_plates)
 
-                # Hybrid fallback: if ONNX produced a solid valid plate where EasyOCR struggled, prefer ONNX
+                # Hybrid fallback: prefer valid high-confidence ONNX over weaker EasyOCR misreads (e.g. W -> L/H)
                 if onnx_res and onnx_res["is_valid"] and onnx_res["mean_conf"] >= 0.80:
-                    if (not is_valid) or (ocr_conf < 0.65 and onnx_res["mean_conf"] >= 0.84 and onnx_res["mod"] == 1.0):
+                    if (
+                        (not is_valid)
+                        or (ocr_conf < 0.65 and onnx_res["mean_conf"] >= 0.84 and onnx_res["mod"] == 1.0)
+                        or (onnx_res["mean_conf"] >= 0.88 and onnx_res["mean_conf"] > ocr_conf + 0.08)
+                    ):
                         raw_ocr_text = onnx_res["raw"]
                         ocr_conf = onnx_res["mean_conf"]
                         final_plate = onnx_res["plate"]
