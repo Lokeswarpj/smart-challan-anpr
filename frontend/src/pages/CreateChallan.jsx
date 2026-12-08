@@ -13,14 +13,21 @@ import {
   Info,
   Car,
   Bike,
-  Truck
+  Truck,
+  QrCode,
+  Send,
+  Download,
+  Clock
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Button from '../components/common/Button';
 import Input from '../components/common/Input';
+import Modal from '../components/common/Modal';
+import Badge from '../components/common/Badge';
 import { VIOLATION_TYPES } from '../mocks/challans';
 import { challanService } from '../services/challanService';
 import { vehicleService } from '../services/vehicleService';
+import apiClient from '../services/apiClient';
 import { useAuth } from '../context/AuthContext';
 
 /**
@@ -130,6 +137,12 @@ export default function CreateChallan() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [createdChallan, setCreatedChallan] = useState(null);
+  const [settlingPayment, setSettlingPayment] = useState(false);
+  const [deferringPayment, setDeferringPayment] = useState(false);
+  const [settlementFeedback, setSettlementFeedback] = useState(null);
+  const [smsPhone, setSmsPhone] = useState('');
+  const [qrError, setQrError] = useState(false);
 
   const { officer } = useAuth();
   const navigate = useNavigate();
@@ -281,7 +294,7 @@ export default function CreateChallan() {
       const combinedTitles = selectedViolations.map((v) => v.title).join(' + ');
       const combinedSections = selectedViolations.map((v) => v.section).join(' + ');
 
-      await challanService.createChallan({
+      const created = await challanService.createChallan({
         registration_number: registrationNumber.toUpperCase().trim(),
         owner_name: ownerName || 'Vehicle Owner on Record',
         violation_code: combinedCodes,
@@ -296,14 +309,94 @@ export default function CreateChallan() {
       });
 
       setSuccess(true);
-      setTimeout(() => {
-        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-        navigate('/dashboard');
-      }, 1500);
+      setCreatedChallan(created);
+      setQrError(false);
+      setSettlementFeedback(null);
+      const defaultPhone = (created?.owner_phone || vehicle?.owner_phone || '').replace(/[^0-9]/g, '').slice(-10);
+      setSmsPhone(defaultPhone);
     } catch (err) {
       setError(err.message || 'Failed to issue challan.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleConfirmSpotPayment = async () => {
+    if (!createdChallan || settlingPayment) return;
+    setSettlingPayment(true);
+    setSettlementFeedback(null);
+    try {
+      await challanService.updatePaymentStatus(createdChallan.id, 'paid');
+      setCreatedChallan((prev) => (prev ? { ...prev, payment_status: 'paid' } : prev));
+
+      const cleanPhone = (smsPhone || '').replace(/[^0-9]/g, '').slice(-10);
+      if (cleanPhone.length === 10) {
+        const smsRes = await challanService.dispatchReceipt(createdChallan.id, 'sms', cleanPhone, true);
+        if (smsRes?.success) {
+          setSettlementFeedback({
+            type: 'success',
+            message: `Spot payment confirmed (PAID)! Both Challan & Paid SMS sent to +91 ${cleanPhone}.`,
+          });
+        } else {
+          setSettlementFeedback({
+            type: 'warning',
+            message: `Spot payment confirmed (PAID), but SMS failed: ${smsRes?.message || 'Traccar SMS Gateway unreachable.'}`,
+          });
+        }
+      } else {
+        setSettlementFeedback({
+          type: 'warning',
+          message: `Spot payment confirmed (${createdChallan.challan_number || createdChallan.id} marked PAID). Enter a 10-digit mobile number above to send SMS.`,
+        });
+      }
+    } catch (err) {
+      setSettlementFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to confirm spot payment.',
+      });
+    } finally {
+      setSettlingPayment(false);
+    }
+  };
+
+  const handleDeferAndNotify = async () => {
+    if (!createdChallan || deferringPayment) return;
+    setDeferringPayment(true);
+    setSettlementFeedback(null);
+    const cleanPhone = (smsPhone || '').replace(/[^0-9]/g, '').slice(-10);
+    if (cleanPhone.length === 10) {
+      try {
+        const res = await challanService.dispatchReceipt(createdChallan.id, 'sms', cleanPhone);
+        setSettlementFeedback({
+          type: res?.success ? 'success' : 'warning',
+          message: res?.message || 'Due-date notice queued.',
+        });
+      } catch {
+        // Proceed to dashboard even if SMS gateway is offline
+      }
+    }
+    setDeferringPayment(false);
+    navigate('/dashboard');
+  };
+
+  const handleSendPaidSms = async () => {
+    if (!createdChallan || deferringPayment) return;
+    const cleanPhone = (smsPhone || '').replace(/[^0-9]/g, '').slice(-10);
+    if (cleanPhone.length !== 10) {
+      setSettlementFeedback({ type: 'warning', message: 'Enter a valid 10-digit mobile number to send SMS.' });
+      return;
+    }
+    setDeferringPayment(true);
+    try {
+      const res = await challanService.dispatchReceipt(createdChallan.id, 'sms', cleanPhone);
+      setSettlementFeedback({
+        type: res?.success ? 'success' : 'warning',
+        message: res?.message || 'Receipt SMS sent.',
+      });
+    } catch (err) {
+      setSettlementFeedback({ type: 'warning', message: err?.message || 'SMS dispatch failed.' });
+    } finally {
+      setDeferringPayment(false);
     }
   };
 
@@ -344,10 +437,10 @@ export default function CreateChallan() {
         />
       </div>
 
-      {success && (
+      {success && !createdChallan && (
         <div className="p-4 bg-green-50 border-2 border-success text-success font-bold text-sm flex items-center gap-2 shadow-brutal-sm">
           <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
-          <span>Digital challan successfully created and logged to audit trail! Redirecting...</span>
+          <span>Digital challan successfully created and logged to audit trail!</span>
         </div>
       )}
 
@@ -823,6 +916,175 @@ export default function CreateChallan() {
           </div>
         </div>
       </form>
+
+      {/* Instant Post-Generation Settlement Modal */}
+      {createdChallan && (
+        <Modal
+          isOpen={!!createdChallan}
+          onClose={() => {
+            setCreatedChallan(null);
+            navigate('/dashboard');
+          }}
+          title={`INSTANT SETTLEMENT — ${createdChallan.challan_number || createdChallan.id}`}
+          maxWidth="max-w-xl"
+        >
+          <div className="space-y-5 font-sans">
+            {/* Summary Strip */}
+            <div className="p-4 bg-surface dark:bg-surface-dark border-2 border-primary flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-[11px] font-mono text-secondary dark:text-gray-400">
+                  VEHICLE REGISTRATION
+                </div>
+                <div className="font-heading text-2xl font-black tracking-wider text-primary dark:text-white">
+                  {createdChallan.registration_number}
+                </div>
+                <div className="text-xs font-sans text-secondary dark:text-gray-300">
+                  {createdChallan.violation_title}
+                </div>
+                <div className="text-[11px] font-mono text-gray-500">
+                  Challan ID: {createdChallan.challan_number || createdChallan.id}
+                </div>
+              </div>
+
+              <div className="text-right space-y-2 flex-shrink-0">
+                <div>
+                  <div className="text-[10px] font-mono text-gray-500 uppercase">FINE PAYABLE</div>
+                  <div className="font-heading text-3xl font-black text-danger">
+                    ₹{Number(createdChallan.fine_amount || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <Badge variant={createdChallan.payment_status === 'paid' ? 'paid' : 'expired'} size="sm">
+                  {createdChallan.payment_status}
+                </Badge>
+              </div>
+            </div>
+
+            {/* Scannable UPI QR Code */}
+            <div className="p-4 border-2 border-dashed border-primary bg-white dark:bg-surface flex flex-col sm:flex-row items-center gap-4">
+              <div className="w-32 h-32 bg-white border-2 border-primary p-1.5 flex items-center justify-center flex-shrink-0">
+                {!qrError && !createdChallan.is_mock ? (
+                  <img
+                    src={`${apiClient.defaults.baseURL}/challans/${createdChallan.id}/qr`}
+                    alt="UPI Payment QR Code"
+                    onError={() => setQrError(true)}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <QrCode className="w-24 h-24 text-primary" />
+                )}
+              </div>
+              <div className="space-y-1.5 text-center sm:text-left">
+                <div className="text-xs font-heading font-black uppercase tracking-wider text-primary dark:text-white">
+                  SCAN UPI QR TO COLLECT SPOT PAYMENT
+                </div>
+                <p className="text-xs text-secondary dark:text-gray-300 leading-relaxed">
+                  Show this QR code to the driver for immediate UPI settlement, or defer payment with a 15-day due date notice.
+                </p>
+                <div className="text-[10px] font-mono text-gray-500 break-all bg-gray-100 dark:bg-gray-800 px-2 py-1 border border-gray-300 dark:border-gray-700">
+                  {`upi://pay?pa=echallan.gov@sbi&pn=ROADGUARD&am=${Number(createdChallan.fine_amount || 0).toFixed(2)}&cu=INR&tn=${createdChallan.challan_number || createdChallan.id}`}
+                </div>
+              </div>
+            </div>
+
+            {/* SMS Phone Input */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-gray-50 dark:bg-surface-dark border border-primary/40">
+              <label className="text-xs font-mono font-bold text-primary dark:text-gray-200 whitespace-nowrap">
+                DRIVER MOBILE (FOR SMS NOTICE):
+              </label>
+              <input
+                type="text"
+                placeholder="10-digit mobile number"
+                value={smsPhone}
+                onChange={(e) => setSmsPhone(e.target.value)}
+                className="px-3 py-1.5 border border-primary text-xs font-mono w-full sm:w-52 bg-white dark:bg-surface text-primary dark:text-white"
+              />
+            </div>
+
+            {settlementFeedback && (
+              <div
+                className={`p-3 border-2 text-xs font-mono font-bold flex items-center gap-2 ${
+                  settlementFeedback.type === 'success'
+                    ? 'bg-green-50 border-success text-success dark:bg-green-950/60 dark:text-green-300'
+                    : settlementFeedback.type === 'warning'
+                    ? 'bg-amber-50 border-warning text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    : 'bg-red-50 border-danger text-danger dark:bg-red-950/60 dark:text-red-300'
+                }`}
+              >
+                {settlementFeedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                )}
+                <span>{settlementFeedback.message}</span>
+              </div>
+            )}
+
+            {/* Settlement Actions */}
+            {createdChallan.payment_status !== 'paid' ? (
+              <div className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-primary/20">
+                <Button
+                  type="button"
+                  variant="accent"
+                  size="md"
+                  loading={settlingPayment}
+                  onClick={handleConfirmSpotPayment}
+                  icon={CheckCircle2}
+                  className="flex-1 shadow-brutal-sm"
+                >
+                  CONFIRM SPOT PAYMENT (MARK PAID)
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="md"
+                  loading={deferringPayment}
+                  onClick={handleDeferAndNotify}
+                  icon={Clock}
+                  className="flex-1"
+                >
+                  DEFER PAYMENT (UNPAID)
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2.5 pt-2 border-t border-primary/20 justify-between">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={Download}
+                    onClick={() => challanService.downloadReceipt(createdChallan.id)}
+                  >
+                    DOWNLOAD PDF
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={Send}
+                    loading={deferringPayment}
+                    onClick={handleSendPaidSms}
+                  >
+                    SEND PAID SMS
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={CheckCircle2}
+                  onClick={() => {
+                    setCreatedChallan(null);
+                    navigate('/dashboard');
+                  }}
+                >
+                  DONE — GO TO DASHBOARD
+                </Button>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

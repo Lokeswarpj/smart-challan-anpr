@@ -39,6 +39,7 @@ class ChallanStatusUpdateRequest(BaseModel):
 class DispatchRequest(BaseModel):
     channel: str = "sms"
     phone_number: Optional[str] = None
+    include_notice: bool = False
 
 class DispatchResponse(BaseModel):
     success: bool

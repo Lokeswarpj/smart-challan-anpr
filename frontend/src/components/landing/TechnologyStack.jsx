@@ -7,7 +7,7 @@ export default function TechnologyStack() {
     { name: "FastAPI & Uvicorn", role: "High-Performance Async Backend", badge: "Python" },
     { name: "Ultralytics YOLOv8", role: "Real-Time License Plate Localization", badge: "PyTorch" },
     { name: "OpenCV", role: "Perspective Deskewing & Adaptive Thresholding", badge: "Vision" },
-    { name: "EasyOCR Engine", role: "Deep Learning Character Sequence Recognition", badge: "OCR" },
+    { name: "fast-plate-ocr & EasyOCR", role: "Hybrid ONNX + CRNN License Plate Character Recognition", badge: "OCR" },
     { name: "PostgreSQL & SQLite", role: "Relational Storage with Dynamic Fallback", badge: "SQLAlchemy" },
     { name: "ReportLab & QRCode", role: "Automated PDF Receipt & Dynamic Payment QR", badge: "Engine" },
   ];

@@ -30,11 +30,11 @@ import { useAuth } from '../context/AuthContext';
 import { challanService } from '../services/challanService';
 
 export default function Dashboard() {
-  const { officer } = useAuth();
+  const { officer, isAdmin } = useAuth();
   const [challans, setChallans] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [scopeFilter, setScopeFilter] = useState('ALL'); // 'ALL' = Central Station, 'MY' = Logged-in Officer Citations
+  const [scopeFilter, setScopeFilter] = useState('MY'); // Separate per officer by default; admins can toggle ALL
   const [selectedChallan, setSelectedChallan] = useState(null);
   const [dispatchMessage, setDispatchMessage] = useState('');
   const [showSmsPreview, setShowSmsPreview] = useState(false);
@@ -44,9 +44,9 @@ export default function Dashboard() {
   const [smsResult, setSmsResult] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchChallans = async () => {
+  const fetchChallans = async (activeScope = scopeFilter) => {
     try {
-      const data = await challanService.getChallans(100);
+      const data = await challanService.getChallans(100, activeScope.toLowerCase());
       setChallans(data || []);
     } catch (err) {
       console.warn('Failed to fetch challans:', err);
@@ -57,8 +57,15 @@ export default function Dashboard() {
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    fetchChallans();
   }, []);
+
+  useEffect(() => {
+    if (!isAdmin && scopeFilter !== 'MY') {
+      setScopeFilter('MY');
+      return;
+    }
+    fetchChallans(scopeFilter);
+  }, [scopeFilter, officer?.badge_number, isAdmin]);
 
   useEffect(() => {
     if (selectedChallan) {
@@ -190,7 +197,7 @@ export default function Dashboard() {
         }
       />
 
-      {/* Enforcement Scope Selector (Station-wide vs Officer Personal Citations) */}
+      {/* Enforcement Scope Selector (Per-Officer Isolated by Default; Central Station for Admins) */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-3.5 bg-white dark:bg-[#171E19] border-2 border-primary dark:border-[#2D3931] shadow-brutal-sm">
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-accent" />
@@ -198,23 +205,12 @@ export default function Dashboard() {
             ENFORCEMENT CITATIONS SCOPE:
           </span>
           <span className="text-[11px] font-mono text-secondary dark:text-gray-400">
-            {scopeFilter === 'ALL'
+            {scopeFilter === 'ALL' && isAdmin
               ? 'Showing central traffic department records'
-              : `Showing records issued by ${officer?.name || officer?.badge_number || 'you'}`}
+              : `Showing records issued by ${officer?.name || officer?.badge_number || 'you'}${officer?.badge_number ? ` (${officer.badge_number})` : ''}`}
           </span>
         </div>
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => setScopeFilter('ALL')}
-            className={`flex-1 sm:flex-initial px-3.5 py-1.5 text-xs font-heading font-black uppercase tracking-wider border-2 border-primary transition-all ${
-              scopeFilter === 'ALL'
-                ? 'bg-primary text-accent shadow-brutal-sm scale-[1.02]'
-                : 'bg-surface hover:bg-black/5 text-primary opacity-80'
-            }`}
-          >
-            CENTRAL STATION ({challans.length})
-          </button>
           <button
             type="button"
             onClick={() => setScopeFilter('MY')}
@@ -226,6 +222,19 @@ export default function Dashboard() {
           >
             MY CITATIONS ({myCitationsCount})
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setScopeFilter('ALL')}
+              className={`flex-1 sm:flex-initial px-3.5 py-1.5 text-xs font-heading font-black uppercase tracking-wider border-2 border-primary transition-all ${
+                scopeFilter === 'ALL'
+                  ? 'bg-primary text-accent shadow-brutal-sm scale-[1.02]'
+                  : 'bg-surface hover:bg-black/5 text-primary opacity-80'
+              }`}
+            >
+              CENTRAL STATION ({scopeFilter === 'ALL' ? challans.length : 'ALL'})
+            </button>
+          )}
         </div>
       </div>
 

@@ -1,10 +1,12 @@
+import io
 import uuid
+import qrcode
 import requests
 from datetime import datetime, date, timedelta
 from typing import List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, joinedload
-from app.core.config import settings
+from app.core.config import settings, format_ist_timestamp
 from app.db.session import get_db
 from app.db.models import Challan, Vehicle, Officer, AuditLog
 from app.schemas.challan import (
@@ -48,7 +50,7 @@ def build_challan_response(c: Challan) -> ChallanResponse:
         rule_section=c.rule_section,
         fine_amount=c.fine_amount,
         location=c.location,
-        issued_at=c.issued_at.strftime("%Y-%m-%d %H:%M:%S") if c.issued_at else "",
+        issued_at=format_ist_timestamp(c.issued_at),
         due_date=c.due_date.isoformat() if c.due_date else "",
         payment_status=c.payment_status,
         dispatch_status=c.dispatch_status,
@@ -59,16 +61,29 @@ def build_challan_response(c: Challan) -> ChallanResponse:
         is_mock=False
     )
 
+def _authorize_challan_access(challan: Challan, officer: Officer) -> None:
+    """Restrict challan visibility and mutations to the issuing officer (or admin)."""
+    if (officer.role or "").lower() != "admin" and challan.officer_id != officer.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access restricted to the issuing officer or an administrator."
+        )
+
+
 @router.get("", response_model=List[ChallanResponse])
 def get_challans(
     registration_number: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    scope: str = Query("my", description="'my' for logged-in officer citations, 'all' for admin view"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     officer: Officer = Depends(get_current_officer)
 ):
     q = db.query(Challan)
+    scope_val = scope.lower() if isinstance(scope, str) else "my"
+    if (officer.role or "").lower() != "admin" or scope_val != "all":
+        q = q.filter(Challan.officer_id == officer.id)
     if registration_number:
         clean = registration_number.replace(" ", "").replace("-", "").upper()
         q = q.filter(Challan.registration_number.ilike(f"%{clean}%"))
@@ -265,6 +280,7 @@ def get_single_challan(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Challan '{challan_id}' not found."
         )
+    _authorize_challan_access(challan, officer)
     return build_challan_response(challan)
 
 @router.patch("/{challan_id}/status")
@@ -280,10 +296,48 @@ def update_challan_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Challan '{challan_id}' not found."
         )
+    _authorize_challan_access(challan, officer)
 
     challan.payment_status = req.payment_status.lower()
+    try:
+        db.add(AuditLog(
+            officer_id=officer.id,
+            officer_badge=officer.badge_number,
+            action="settle_challan" if challan.payment_status == "paid" else "update_challan_status",
+            registration_queried=challan.registration_number,
+            timestamp=datetime.utcnow(),
+            details=f"Challan {challan.challan_number} marked {challan.payment_status.upper()}."
+        ))
+    except Exception:
+        pass
     db.commit()
     return {"success": True, "challan_id": challan.id, "payment_status": challan.payment_status}
+
+
+@router.get("/{challan_id}/qr")
+def get_challan_upi_qr(
+    challan_id: str,
+    db: Session = Depends(get_db)
+):
+    """Generates a scannable UPI payment QR code PNG for the specified challan."""
+    challan = db.query(Challan).filter((Challan.id == challan_id) | (Challan.challan_number == challan_id)).first()
+    if not challan:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Challan '{challan_id}' not found."
+        )
+
+    upi_uri = (
+        f"upi://pay?pa=echallan.gov@sbi&pn=ROADGUARD"
+        f"&am={challan.fine_amount:.2f}&cu=INR&tn={challan.challan_number}"
+    )
+    qr = qrcode.QRCode(version=1, box_size=8, border=2)
+    qr.add_data(upi_uri)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#171E19", back_color="#FFFFFF")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png")
 
 @router.get("/{challan_id}/receipt")
 def download_challan_receipt(
@@ -300,7 +354,7 @@ def download_challan_receipt(
     receipt_data = {
         "challan_number": challan.challan_number,
         "registration_number": challan.registration_number,
-        "issued_at": challan.issued_at.strftime("%Y-%m-%d %H:%M:%S") if challan.issued_at else "Now",
+        "issued_at": format_ist_timestamp(challan.issued_at, default="Now"),
         "due_date": challan.due_date.isoformat() if challan.due_date else "15 Days",
         "location": challan.location,
         "officer_badge": challan.officer.badge_number if challan.officer else "OP-01",
@@ -378,6 +432,7 @@ def dispatch_challan(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Challan '{challan_id}' not found."
         )
+    _authorize_challan_access(challan, officer)
 
     channel = req.channel.lower()
     if channel == "email":
@@ -393,17 +448,41 @@ def dispatch_challan(
     is_success = True
 
     if target_phone:
-        sms_body = (
-            f"GOVT OF INDIA - E-CHALLAN: Notice #{challan.challan_number} of INR {challan.fine_amount:.0f} "
-            f"issued to vehicle {challan.registration_number} for {challan.violation_title}. "
-            f"Due date: {challan.due_date}. Pay online: https://echallan.parivahan.gov.in"
+        issued_str = format_ist_timestamp(challan.issued_at, default="Now")
+        notice_sms = (
+            f"GOVT OF INDIA - E-CHALLAN NOTICE: #{challan.challan_number} of INR {challan.fine_amount:.0f} "
+            f"issued to vehicle {challan.registration_number} for {challan.violation_title} at {challan.location} ({issued_str})."
         )
-        sent, detail = send_carrier_sms(target_phone, sms_body)
-        is_success = sent
-        if sent:
-            dispatch_msg = detail
+        if challan.payment_status == "paid":
+            paid_sms = (
+                f"GOVT OF INDIA - PAYMENT RECEIPT: Challan #{challan.challan_number} of INR {challan.fine_amount:.0f} "
+                f"for {challan.registration_number} is PAID IN FULL (Spot Settlement). Thank you."
+            )
+            if req.include_notice:
+                sent1, detail1 = send_carrier_sms(target_phone, notice_sms)
+                if sent1:
+                    sent2, detail2 = send_carrier_sms(target_phone, paid_sms)
+                    is_success = sent2
+                    dispatch_msg = (
+                        f"Both Challan Notice & PAID Receipt SMS delivered to +91 {target_phone[-10:]} via Traccar SMS Gateway."
+                        if sent2
+                        else f"Challan SMS sent, but Paid SMS failed: {detail2}"
+                    )
+                else:
+                    is_success = False
+                    dispatch_msg = f"{detail1} (Set TRACCAR_SMS_URL & TRACCAR_SMS_TOKEN in backend/.env using the Traccar SMS Gateway Play Store app for free SIM delivery.)"
+            else:
+                sent, detail = send_carrier_sms(target_phone, paid_sms)
+                is_success = sent
+                dispatch_msg = detail if sent else f"{detail} (Set TRACCAR_SMS_URL & TRACCAR_SMS_TOKEN in backend/.env using the Traccar SMS Gateway Play Store app for free SIM delivery.)"
         else:
-            dispatch_msg = f"{detail} (Set TRACCAR_SMS_URL & TRACCAR_SMS_TOKEN in backend/.env using the Traccar SMS Gateway Play Store app for free SIM delivery.)"
+            sms_body = f"{notice_sms} Due date: {challan.due_date}. Pay online: https://echallan.parivahan.gov.in"
+            sent, detail = send_carrier_sms(target_phone, sms_body)
+            is_success = sent
+            if sent:
+                dispatch_msg = detail
+            else:
+                dispatch_msg = f"{detail} (Set TRACCAR_SMS_URL & TRACCAR_SMS_TOKEN in backend/.env using the Traccar SMS Gateway Play Store app for free SIM delivery.)"
     else:
         is_success = False
         dispatch_msg = "No registered mobile number found for this vehicle. Please enter a 10-digit recipient phone number."

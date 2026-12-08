@@ -5,12 +5,14 @@ Integrates YOLOv8 Plate Localization, OpenCV Preprocessing, EasyOCR Extraction, 
 """
 
 import time
+import io
 import base64
 import os
 import re
 import threading
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 import easyocr
 import torch
 try:
@@ -23,6 +25,22 @@ from app.services.cv_preprocessor import preprocess_plate, build_contrast_clahe_
 from app.services.regex_service import process_and_correct_plate, clean_ocr_text, is_valid_plate, INDIAN_STATE_CODES
 
 _init_lock = threading.RLock()
+
+
+def decode_upright_image(image_bytes: bytes) -> Optional[np.ndarray]:
+    """Decode raw image bytes into a BGR array while honoring JPEG EXIF orientation."""
+    if not image_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as pil_img:
+            exif = pil_img.getexif()
+            if exif and exif.get(274, 1) != 1:
+                pil_img = ImageOps.exif_transpose(pil_img)
+                return cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
+    except Exception:
+        pass
+    nparr = np.frombuffer(image_bytes, np.uint8)
+    return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
 class ANPRService:
     _instance = None
@@ -114,7 +132,7 @@ class ANPRService:
         digit slot, re-evaluates only those isolated character crops with a digits-only CRNN
         allowlist so English word priors cannot corrupt digits (e.g. KA41 vs KA11).
         """
-        if not final_plate or len(final_plate) not in (9, 10):
+        if not final_plate or not (7 <= len(final_plate) <= 10):
             return final_plate
         if known_plates and final_plate in known_plates:
             return final_plate
@@ -124,7 +142,11 @@ class ANPRService:
             return final_plate
 
         is_bh = len(final_plate) >= 8 and final_plate[2:4] == "BH"
-        digit_indices = ([0, 1] if is_bh else [2, 3]) + list(range(len(final_plate) - 4, len(final_plate)))
+        m_dist = re.match(r'^[A-Z]{2}([0-9]{1,2})', final_plate)
+        m_trail = re.search(r'[0-9]+$', final_plate)
+        dist_indices = [0, 1] if is_bh else (list(range(m_dist.start(1), m_dist.end(1))) if m_dist else [2, 3])
+        trail_start = m_trail.start() if m_trail else len(final_plate) - 4
+        digit_indices = dist_indices + list(range(trail_start, len(final_plate)))
         ambiguous_letters = {'L', 'I', 'T', 'J', 'A', 'H', 'G', 'B', 'S', 'Z', 'O', 'D', 'Q'}
         flagged = [i for i in digit_indices if raw_clean[i] in ambiguous_letters]
         if not flagged:
@@ -191,12 +213,15 @@ class ANPRService:
         scale-invariant center stroke distribution (M has upper-half center V, W has lower-half
         center V) combined with 180-degree rotational CRNN symmetry.
         """
-        if not final_plate or len(final_plate) not in (9, 10):
+        if not final_plate or not (7 <= len(final_plate) <= 10):
             return final_plate
         if known_plates and final_plate in known_plates:
             return final_plate
 
-        series_indices = [i for i in range(4, len(final_plate) - 4) if final_plate[i] in ('M', 'W')]
+        m_series = re.match(r'^[A-Z]{2}[0-9]{1,2}([A-Z]{1,2})[0-9]{1,4}$', final_plate)
+        if not m_series:
+            return final_plate
+        series_indices = [i for i in range(m_series.start(1), m_series.end(1)) if final_plate[i] in ('M', 'W')]
         if not series_indices or cand_crop is None or cand_crop.size == 0:
             return final_plate
 
@@ -348,18 +373,21 @@ class ANPRService:
                     "is_db_match": is_db_match,
                 }
 
-        # Two-line / square Indian plates (e.g. 2-wheelers, SUVs): split along horizontal ink valley
+        # Two-line / square Indian plates (e.g. 2-wheelers, SUVs): deskew angle then split along horizontal ink valley
         if ch >= 40 and 0.75 <= aspect <= 2.45:
             try:
-                p2, p98 = np.percentile(gray, (2, 98))
-                st = np.clip((gray.astype(np.float32) - p2) * (255.0 / max(1.0, p98 - p2)), 0, 255).astype(np.uint8)
+                work_2l = deskew_plate(cand_crop)
+                gray_2l = cv2.cvtColor(work_2l, cv2.COLOR_BGR2GRAY) if len(work_2l.shape) == 3 else work_2l
+                h2, _ = gray_2l.shape[:2]
+                p2, p98 = np.percentile(gray_2l, (2, 98))
+                st = np.clip((gray_2l.astype(np.float32) - p2) * (255.0 / max(1.0, p98 - p2)), 0, 255).astype(np.uint8)
                 _, inv = cv2.threshold(st, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
                 row_ink = inv.mean(axis=1)
-                y_start, y_end = int(ch * 0.35), int(ch * 0.65)
+                y_start, y_end = int(h2 * 0.35), int(h2 * 0.65)
                 if y_end > y_start:
                     split_y = y_start + int(np.argmin(row_ink[y_start:y_end]))
-                    top_line = cand_crop[:min(ch, split_y + 2), :]
-                    bot_line = cand_crop[max(0, split_y - 2):, :]
+                    top_line = work_2l[:min(h2, split_y + 2), :]
+                    bot_line = work_2l[max(0, split_y - 2):, :]
                     if top_line.shape[0] >= 12 and bot_line.shape[0] >= 12:
                         top_rgb = cv2.cvtColor(top_line, cv2.COLOR_BGR2RGB) if len(top_line.shape) == 3 else cv2.cvtColor(top_line, cv2.COLOR_GRAY2RGB)
                         bot_rgb = cv2.cvtColor(bot_line, cv2.COLOR_BGR2RGB) if len(bot_line.shape) == 3 else cv2.cvtColor(bot_line, cv2.COLOR_GRAY2RGB)
@@ -368,7 +396,7 @@ class ANPRService:
                         if tp and bp:
                             t_raw = (tp[0].plate or "").replace("_", "").replace(" ", "").upper()
                             b_raw = (bp[0].plate or "").replace("_", "").replace(" ", "").upper()
-                            if len(t_raw) >= 3 and len(b_raw) >= 4:
+                            if len(t_raw) >= 3 and len(b_raw) >= 3:
                                 tp_probs = np.asarray(tp[0].char_probs, dtype=np.float32) if tp[0].char_probs is not None else np.array([], dtype=np.float32)
                                 bp_probs = np.asarray(bp[0].char_probs, dtype=np.float32) if bp[0].char_probs is not None else np.array([], dtype=np.float32)
                                 all_probs = np.concatenate([tp_probs, bp_probs]) if (tp_probs.size > 0 and bp_probs.size > 0) else np.array([], dtype=np.float32)
@@ -585,12 +613,15 @@ class ANPRService:
         start_total = time.perf_counter()
         telemetry_stages = []
 
-        # 1. Load and decode image
+        # 1. Load and decode image (honoring smartphone JPEG EXIF orientation)
         if isinstance(image_input, str):
-            image = cv2.imread(image_input)
+            try:
+                with open(image_input, "rb") as f:
+                    image = decode_upright_image(f.read())
+            except Exception:
+                image = cv2.imread(image_input)
         elif isinstance(image_input, bytes):
-            nparr = np.frombuffer(image_input, np.uint8)
-            image = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            image = decode_upright_image(image_input)
         elif isinstance(image_input, np.ndarray):
             image = image_input
         else:

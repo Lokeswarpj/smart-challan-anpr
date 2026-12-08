@@ -1,5 +1,6 @@
 import React from 'react';
 import clsx from 'clsx';
+import { twMerge } from 'tailwind-merge';
 
 export default function Button({
   children,
@@ -36,13 +37,13 @@ export default function Button({
   return (
     <button
       disabled={disabled || loading}
-      className={clsx(
+      className={twMerge(clsx(
         baseStyles,
         variantStyles[variant],
         sizeStyles[size],
         (disabled || loading) && 'opacity-60 cursor-not-allowed shadow-none',
         className
-      )}
+      ))}
       {...props}
     >
       {loading ? (

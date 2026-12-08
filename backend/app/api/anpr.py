@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 from app.db.session import get_db
 from app.db.models import Vehicle, AuditLog, Officer
-from app.services.anpr_service import anpr_service, is_anpr_ready, get_anpr_service
+from app.services.anpr_service import anpr_service, is_anpr_ready, get_anpr_service, decode_upright_image
 from app.schemas.anpr import ANPRDetectResponse, ProcessingStage, BoundingBox
 from app.api.dependencies import get_optional_officer
 from app.api.vehicles import build_vehicle_response
@@ -35,8 +35,7 @@ async def detect_license_plate(
         )
 
     image_bytes = await image.read()
-    nparr = np.frombuffer(image_bytes, np.uint8)
-    image_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    image_bgr = decode_upright_image(image_bytes)
 
     if image_bgr is None:
         raise HTTPException(
@@ -111,10 +110,12 @@ async def detect_license_plate(
     return ANPRDetectResponse(
         detected=detected,
         registration_number=plate_number if detected else "",
+        raw_ocr=result.get("raw_ocr") or None,
         confidence=confidence if detected else 0.0,
         processing_stages=stages,
-        bounding_box=bbox if detected else None,
-        plate_crop_base64=result.get("plate_image_base64") or result.get("plate_crop_base64") if detected else None,
+        bounding_box=bbox,
+        plate_crop_base64=result.get("plate_image_base64") or result.get("plate_crop_base64"),
         vehicle=matched_vehicle,
+        message=result.get("message"),
         is_mock=False
     )

@@ -6,9 +6,9 @@ import { MOCK_VEHICLES } from '../mocks/vehicles';
 let activeChallans = [...MOCK_CHALLANS];
 
 export const challanService = {
-  async getChallans(limit = 100) {
+  async getChallans(limit = 100, scope = 'my') {
     try {
-      const response = await apiClient.get(`/challans?limit=${limit}`);
+      const response = await apiClient.get(`/challans?limit=${limit}&scope=${scope}`);
       return response.data;
     } catch (err) {
       return activeChallans.slice(0, limit);
@@ -100,10 +100,11 @@ export const challanService = {
     }
   },
 
-  async dispatchReceipt(id, channel, phoneNumber = null) {
+  async dispatchReceipt(id, channel, phoneNumber = null, includeNotice = false) {
     try {
       const payload = { channel };
       if (phoneNumber) payload.phone_number = phoneNumber;
+      if (includeNotice) payload.include_notice = true;
       const response = await apiClient.post(`/challans/${id}/dispatch`, payload);
       return response.data;
     } catch (err) {

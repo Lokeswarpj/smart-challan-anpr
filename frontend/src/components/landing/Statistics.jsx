@@ -6,7 +6,7 @@ export default function Statistics() {
     {
       metric: "YOLOv8",
       label: "AI-POWERED ANPR",
-      desc: "Deep learning plate localization with EasyOCR sequence extraction and regex validation.",
+      desc: "Deep learning plate localization with hybrid fast-plate-ocr (ONNX) & EasyOCR sequence extraction and regex validation.",
       icon: Camera
     },
     {

@@ -71,7 +71,7 @@ export default function ANPRScanner() {
   const pipelineStages = [
     { id: 1, name: "Plate Localization (YOLOv8)", desc: "Locates bounding box coordinates of number plate.", statusText: "01/05: YOLOv8 LOCALIZING NUMBER PLATE..." },
     { id: 2, name: "OpenCV Deskewing & Threshold", desc: "Corrects perspective slant and optimizes contrast.", statusText: "02/05: OPENCV DESKEWING & ENHANCEMENT..." },
-    { id: 3, name: "Character Recognition (EasyOCR)", desc: "Reads alphanumeric character sequences.", statusText: "03/05: EASYOCR EXTRACTING CHARACTERS..." },
+    { id: 3, name: "Character Recognition (ONNX + EasyOCR)", desc: "Reads alphanumeric character sequences via fast-plate-ocr with EasyOCR fallback.", statusText: "03/05: HYBRID OCR EXTRACTING CHARACTERS..." },
     { id: 4, name: "Indian Plate Regex Correction", desc: "Fuzzy substitution fixes optical misreads (O vs 0).", statusText: "04/05: CMVR REGEX CORRECTION & FUZZY REPAIR..." },
     { id: 5, name: "Database Verification (FastAPI)", desc: "Retrieves complete vehicle & compliance records.", statusText: "05/05: FASTAPI DATABASE VERIFICATION..." }
   ];
@@ -155,7 +155,7 @@ export default function ANPRScanner() {
     <div className="space-y-8 max-w-7xl mx-auto">
       <PageHeader
         title="ANPR SCANNING WORKSPACE"
-        subtitle="Automatic Number Plate Recognition pipeline powered by YOLOv8 and EasyOCR."
+        subtitle="Automatic Number Plate Recognition pipeline powered by YOLOv8, fast-plate-ocr (ONNX), and EasyOCR."
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -380,8 +380,8 @@ export default function ANPRScanner() {
                   </div>
                 )}
 
-                {/* Live Database Audit Summary */}
-                {result.vehicle && (
+                {/* Live Database Audit Summary or Not-in-Database Notice */}
+                {result.vehicle ? (
                   <div className="mb-4 p-3 bg-black/60 border border-accent/30 space-y-2 text-left">
                     <div className="flex items-center justify-between">
                       <span className="font-heading text-xs font-bold text-accent uppercase">
@@ -423,6 +423,16 @@ export default function ANPRScanner() {
                       }
                     })()}
                   </div>
+                ) : (
+                  <div className="mb-4 p-3 bg-red-950/50 border border-red-500/70 space-y-1 text-left">
+                    <div className="flex items-center gap-1.5 text-red-400 text-xs font-mono font-bold uppercase">
+                      <AlertTriangle className="w-4 h-4 flex-shrink-0 text-red-400" />
+                      <span>NOT IN DATABASE</span>
+                    </div>
+                    <p className="text-[11px] font-sans text-gray-300 leading-relaxed">
+                      Registration <strong className="font-mono text-white">{editablePlate || result.registration_number}</strong> does not exist in the vehicle registry database.
+                    </p>
+                  </div>
                 )}
 
                 <div className="space-y-2">
@@ -440,14 +450,13 @@ export default function ANPRScanner() {
                     <ArrowRight className="w-4 h-4 ml-0.5" />
                   </Button>
 
-                  <Button
+                  <button
+                    type="button"
                     onClick={() => navigate(`/vehicle-verification?reg=${(editablePlate || result.registration_number).trim().toUpperCase()}`)}
-                    variant="outline"
-                    size="sm"
-                    className="w-full font-bold text-xs bg-black/40 text-sage hover:text-white border-gray-700"
+                    className="w-full py-2 px-3 border border-gray-600 hover:border-accent bg-black/40 hover:bg-black/80 text-gray-200 hover:text-accent font-bold font-sans text-xs uppercase tracking-wide transition-colors cursor-pointer"
                   >
                     <span>VIEW FULL VEHICLE PROFILE</span>
-                  </Button>
+                  </button>
                 </div>
               </div>
             ) : result.is_timeout ? (
@@ -495,20 +504,38 @@ export default function ANPRScanner() {
                   <strong className="text-warning">ERR_CONNECTION_REFUSED</strong>
                 </div>
               </div>
-            ) : (
+            ) : (() => {
+              const failPlateCrop = result.plate_crop_base64 || result.plate_image_base64;
+              return (
               <div className="bg-white dark:bg-surface border-2 border-red-500 shadow-brutal p-6 relative overflow-hidden">
                 <div className="inline-block bg-red-500 text-white px-2.5 py-0.5 text-[10px] font-mono font-black uppercase mb-3">
-                  NO LICENSE PLATE DETECTED
+                  {failPlateCrop ? "FORMAT VALIDATION FAILED" : "NO LICENSE PLATE DETECTED"}
                 </div>
 
-                <div className="text-xs font-mono text-red-500 uppercase font-bold">STATUS: ZERO PLATE CANDIDATES</div>
+                <div className="text-xs font-mono text-red-500 uppercase font-bold">
+                  {failPlateCrop ? "STATUS: INVALID PLATE FORMAT" : "STATUS: ZERO PLATE CANDIDATES"}
+                </div>
                 <div className="font-heading text-2xl text-primary dark:text-white my-2">
-                  NO VALID REGISTRATION PLATE FOUND
+                  {failPlateCrop ? "UNRECOGNIZED PLATE FORMAT" : "NO VALID REGISTRATION PLATE FOUND"}
                 </div>
 
                 <p className="text-xs text-sage font-sans mb-4 leading-relaxed">
-                  The optical neural vision pipeline could not identify a valid Indian vehicle registration plate in this image.
+                  {result.message || "The optical neural vision pipeline could not identify a valid Indian vehicle registration plate in this image."}
                 </p>
+
+                {failPlateCrop && (
+                  <div className="mb-4 p-3 bg-primary text-white border border-primary/20">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-gray-300 uppercase mb-2">
+                      <span>ISOLATED REGION OF INTEREST:</span>
+                      {result.raw_ocr && <span className="text-accent font-bold">RAW OCR: {result.raw_ocr}</span>}
+                    </div>
+                    <img
+                      src={failPlateCrop}
+                      alt="Isolated Plate Crop"
+                      className="max-h-16 mx-auto border border-white/20 object-contain"
+                    />
+                  </div>
+                )}
 
                 <div className="p-3 bg-gray-50 dark:bg-surface-dark border border-dashed border-gray-300 dark:border-gray-700 text-[11px] font-mono text-sage space-y-1 mb-4">
                   <div>• Ensure the front or rear number plate is clearly visible.</div>
@@ -521,7 +548,8 @@ export default function ANPRScanner() {
                   <strong className="text-red-500">0.0%</strong>
                 </div>
               </div>
-            )
+              );
+            })()
           )}
 
           {/* AI Pipeline Stages Tracker */}

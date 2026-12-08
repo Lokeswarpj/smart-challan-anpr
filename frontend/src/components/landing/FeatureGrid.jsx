@@ -26,7 +26,7 @@ export default function FeatureGrid() {
                 <Camera className="w-6 h-6" />
               </div>
               <span className="font-mono text-xs font-bold text-primary bg-accent px-2 py-0.5 border border-primary">
-                YOLOv8 + EASYOCR
+                YOLOv8 + HYBRID OCR
               </span>
             </div>
             <div>
@@ -34,7 +34,7 @@ export default function FeatureGrid() {
                 AUTOMATIC NUMBER PLATE RECOGNITION (ANPR)
               </h3>
               <p className="font-sans text-sm text-secondary leading-relaxed max-w-xl">
-                Point any mobile camera or tablet at oncoming vehicles. Custom-trained YOLOv8 locates the plate region, OpenCV corrects angle skew, and EasyOCR extracts registration text with regex error correction for Indian plate standards.
+                Point any mobile camera or tablet at oncoming vehicles. Custom-trained YOLOv8 locates the plate region, OpenCV corrects angle skew, and hybrid fast-plate-ocr (ONNX) + EasyOCR extracts registration text with regex error correction for Indian plate standards.
               </p>
             </div>
             {/* Visual Mini Mockup */}

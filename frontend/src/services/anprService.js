@@ -33,7 +33,7 @@ export const anprService = {
         processing_stages: [
           { name: "Plate Localization (YOLOv8)", status: "failed", time: "--" },
           { name: "OpenCV Deskewing & Threshold", status: "skipped", time: "--" },
-          { name: "EasyOCR Character Extraction", status: "skipped", time: "--" },
+          { name: "Hybrid OCR Character Extraction (fast-plate-ocr + EasyOCR)", status: "skipped", time: "--" },
           { name: "Indian Plate Regex Correction", status: "skipped", time: "--" }
         ],
         bounding_box: null,

@@ -11,7 +11,7 @@ export default function HowItWorks() {
     {
       num: "02",
       title: "ANALYZE",
-      desc: "Ultralytics YOLOv8 isolates the license plate region. OpenCV deskews perspective distortion, followed by EasyOCR extraction and heuristic error correction.",
+      desc: "Ultralytics YOLOv8 isolates the license plate region. OpenCV deskews perspective distortion, followed by hybrid fast-plate-ocr (ONNX) + EasyOCR extraction and heuristic error correction.",
       detail: "Fuzzy matching automatically corrects optical misreads such as 'O' vs '0' and 'I' vs '1'."
     },
     {

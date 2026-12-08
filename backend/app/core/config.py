@@ -1,4 +1,6 @@
 import os
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 # pyrefly: ignore[missing-import]
 from dotenv import load_dotenv
 
@@ -38,5 +40,15 @@ class Settings:
     EXPORTS_DIR: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "storage", "exports")
 
 settings = Settings()
+
+IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
+
+
+def format_ist_timestamp(dt: Optional[datetime], default: str = "") -> str:
+    """Format a naive-UTC or timezone-aware datetime as IST (UTC+05:30)."""
+    if dt is None:
+        return default
+    utc_dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    return utc_dt.astimezone(IST_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
 os.makedirs(settings.RECEIPTS_DIR, exist_ok=True)
 os.makedirs(settings.EXPORTS_DIR, exist_ok=True)

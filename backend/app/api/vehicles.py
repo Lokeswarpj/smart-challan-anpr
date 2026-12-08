@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from datetime import date, datetime
 from typing import List, Optional
+from app.core.config import format_ist_timestamp
 from app.db.session import get_db
 from app.db.models import Vehicle, AuditLog, Officer
 from app.schemas.vehicle import (
@@ -105,7 +106,7 @@ def build_vehicle_response(vehicle: Vehicle) -> VehicleDetailResponse:
             rule_section=c.rule_section,
             fine_amount=c.fine_amount,
             location=c.location,
-            issued_at=c.issued_at.strftime("%Y-%m-%d %H:%M:%S") if c.issued_at else "",
+            issued_at=format_ist_timestamp(c.issued_at),
             due_date=c.due_date.isoformat() if c.due_date else "",
             payment_status=c.payment_status
         ))
@@ -143,21 +144,9 @@ def get_vehicle_by_plate(
     vehicle = db.query(Vehicle).filter(Vehicle.registration_number == clean_plate).first()
     
     if not vehicle:
-        # VAHAN National Register Integration:
-        # If plate has valid Indian registration syntax, automatically fetch/create compliance profile
-        from app.services.regex_service import is_valid_plate
-        from app.services.vahan_service import auto_create_vahan_profile
-        if is_valid_plate(clean_plate):
-            try:
-                vehicle = auto_create_vahan_profile(clean_plate, db)
-            except Exception:
-                db.rollback()
-                vehicle = db.query(Vehicle).filter(Vehicle.registration_number == clean_plate).first()
-    
-    if not vehicle:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No vehicle record found for registration plate '{clean_plate}'."
+            detail=f"No vehicle record found for registration plate '{clean_plate}' in database."
         )
 
     # Record Audit Log

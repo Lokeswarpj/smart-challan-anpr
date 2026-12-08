@@ -17,9 +17,9 @@ INDIAN_STATE_CODES = [
 ]
 
 # Standard Regex Formats
-# 1. Standard Indian State Series: e.g. KA01AB1234, HR26DQ5551, DL04C5678 (Max 2 series letters per CMVR)
-STANDARD_PLATE_REGEX = re.compile(r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,2}[0-9]{4}$')
-LEGACY_PLATE_REGEX = re.compile(r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{4}$')
+# 1. Standard Indian State Series: e.g. KA01AB1234, KL01AU585, DL04C5678 (1-2 series letters, 1-4 digits)
+STANDARD_PLATE_REGEX = re.compile(r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,2}[0-9]{1,4}$')
+LEGACY_PLATE_REGEX = re.compile(r'^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{1,4}$')
 
 # 2. Bharat (BH) Series: e.g. 22BH1234AA, 23BH5678B
 BHARAT_SERIES_REGEX = re.compile(r'^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$')
@@ -237,7 +237,7 @@ def correct_positional_errors(text: str) -> str:
     [-4:]   Registration number -> Must be Digits
     """
     text = extract_true_plate_start(text)
-    if len(text) < 8 or len(text) > 11:
+    if len(text) < 7 or len(text) > 11:
         return text
 
     # Check if Bharat Series candidate (e.g. 22BH9988AA or optical misread ZZ8H9988AA)
@@ -327,18 +327,20 @@ def correct_positional_errors(text: str) -> str:
 
     # 2. District Code (Index 2, 3 or Index 2): Must be digits
     # Handle single digit district (practically DL/CH only, and never when index 3 is a digit lookalike like T/I/L/O/S/B/Z)
+    has_trail_digits = any("".join(chars[-k:]).isdigit() for k in (4, 3, 2))
     is_single_digit_district = (
-        len(chars) >= 9
+        len(chars) >= 8
         and chars[3].isalpha()
         and chars[4].isalpha()
-        and "".join(chars[-4:]).isdigit()
+        and has_trail_digits
         and (chars[0] + chars[1] in ('DL', 'CH') or chars[3] not in LETTER_TO_DIGIT)
         and chars[3] not in ('T', 'I', 'L', 'O', 'S', 'B', 'Z', 'G', 'A')
     )
     if is_single_digit_district:
-        # Single digit district e.g. DL1C1234
+        # Single digit district e.g. DL1C1234 or DL1AU585
         chars[2] = LETTER_TO_DIGIT.get(chars[2], chars[2])
-    elif len(chars) >= 8:
+        dist_end = 3
+    elif len(chars) >= 7:
         # Standard 2-digit district
         # First digit (Index 2)
         if chars[2] in '1ILTJ|':
@@ -363,16 +365,41 @@ def correct_positional_errors(text: str) -> str:
             chars[3] = '1'
         else:
             chars[3] = LETTER_TO_DIGIT.get(c3, c3)
+        dist_end = 4
+    else:
+        dist_end = 4
 
-    # 3. Last 4 characters: Must be digits
-    for i in range(len(chars) - 4, len(chars)):
+    # 3. Split series (1-2 letters) vs trailing registration number (1-4 digits)
+    # Prevents corrupting a 2nd series letter (e.g. 'U'/'B'/'E' in KL01AU585 or KL01AE585)
+    # when the vehicle has a 1-to-3-digit number instead of 4 digits.
+    rest_len = len(chars) - dist_end
+    if rest_len >= 6:
+        digits_start = dist_end + 2
+    elif rest_len == 5:
+        if chars[dist_end + 1].isdigit():
+            digits_start = dist_end + 1
+        elif chars[dist_end + 2].isdigit():
+            digits_start = dist_end + 2
+        elif chars[dist_end + 1] not in LETTER_TO_DIGIT:
+            digits_start = dist_end + 2
+        else:
+            digits_start = dist_end + 1
+    elif rest_len >= 2:
+        if chars[dist_end + 1].isdigit():
+            digits_start = dist_end + 1
+        elif rest_len >= 3 and chars[dist_end + 2].isdigit():
+            digits_start = dist_end + 2
+        else:
+            digits_start = dist_end + 1
+    else:
+        digits_start = max(dist_end + 1, len(chars) - 4)
+
+    for i in range(digits_start, len(chars)):
         chars[i] = LETTER_TO_DIGIT.get(chars[i], chars[i])
 
     # 4. Intermediate series: Must be letters
     # 'O' is substituted to 'D' if optical confusion occurred; 'Q' is a legitimate series character (e.g. HR26DQ5551).
-    start_series = 3 if (len(chars) >= 9 and not chars[3].isdigit()) else 4
-    end_series = len(chars) - 4
-    for i in range(start_series, end_series):
+    for i in range(dist_end, digits_start):
         if chars[i].isdigit():
             chars[i] = 'D' if chars[i] == '0' else DIGIT_TO_LETTER.get(chars[i], chars[i])
         elif chars[i] == 'O':

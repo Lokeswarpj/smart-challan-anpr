@@ -18,9 +18,11 @@ class BoundingBox(BaseModel):
 class ANPRDetectResponse(BaseModel):
     detected: bool
     registration_number: Optional[str] = None
+    raw_ocr: Optional[str] = None
     confidence: float
     processing_stages: List[ProcessingStage] = []
     bounding_box: Optional[BoundingBox] = None
     plate_crop_base64: Optional[str] = None
     vehicle: Optional[VehicleDetailResponse] = None
+    message: Optional[str] = None
     is_mock: bool = False
