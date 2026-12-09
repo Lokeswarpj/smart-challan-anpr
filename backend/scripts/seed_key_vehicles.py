@@ -1,13 +1,14 @@
 import sys
 import os
 import random
-from datetime import date, timedelta
+import uuid
+from datetime import date, datetime, timedelta
 from faker import Faker
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from app.db.session import SessionLocal, SqliteSessionLocal
-from app.db.models import Officer, Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord
+from app.db.models import Officer, Vehicle, RCRecord, InsuranceRecord, PUCRecord, TaxRecord, Challan
 from app.core.security import hash_password
 
 fake = Faker('en_IN')
@@ -121,6 +122,25 @@ KEY_VEHICLES = [
         "ins_name": "Tata AIG General Insurance",
         "puc_status": "valid",
         "tax_status": "paid"
+    },
+    {
+        "plate": "TN43J0158",
+        "owner": "Karthikeyan Murugan",
+        "phone": "+91 98423 40158",
+        "email": "karthikeyan.tn43@gmail.com",
+        "class": "Motorcycle (2-Wheeler)",
+        "model": "Royal Enfield Classic 350",
+        "fuel": "Petrol",
+        "color": "Halcyon Black",
+        "rto": "TN-43 Udhagamandalam (Ooty) RTO, Tamil Nadu",
+        "reg_date": date(2021, 9, 12),
+        "rc_status": "valid",
+        "ins_status": "expired",
+        "ins_days_expired": 40,
+        "ins_name": "United India Insurance Co.",
+        "puc_status": "expired",
+        "puc_days_expired": 25,
+        "tax_status": "paid"
     }
 ]
 
@@ -225,6 +245,46 @@ def seed_to_session(db_session, session_name="DB"):
         db_session.add(tax)
         print(f"  + Added demonstration vehicle {plate} ({kv['model']})")
     
+    # Ensure pending challan records exist for TN43J0158 if none exist yet
+    tn_veh = db_session.query(Vehicle).filter_by(registration_number="TN43J0158").first()
+    if tn_veh and db_session.query(Challan).filter_by(registration_number="TN43J0158").count() == 0:
+        issuing_officer = db_session.query(Officer).filter_by(badge_number="KA-POL-1001").first() or admin_officer
+        now_utc = datetime.utcnow()
+        pending_challans = [
+            Challan(
+                id=str(uuid.uuid4()),
+                challan_number="CH-202612-TN43-0158",
+                registration_number="TN43J0158",
+                officer_id=issuing_officer.id,
+                violation_code="VIO-NO-HELMET",
+                violation_title="Riding Two-Wheeler Without Protective Headgear (Helmet)",
+                rule_section="Section 194D Motor Vehicles Act, 1988",
+                fine_amount=1000.0,
+                location="Charing Cross Signal, Udhagamandalam (Ooty)",
+                issued_at=now_utc - timedelta(days=4, hours=2),
+                due_date=today + timedelta(days=11),
+                payment_status="unpaid",
+                dispatch_status="sent_sms"
+            ),
+            Challan(
+                id=str(uuid.uuid4()),
+                challan_number="CH-202612-TN43-0159",
+                registration_number="TN43J0158",
+                officer_id=issuing_officer.id,
+                violation_code="VIO-PUC-EXP+VIO-INS-EXP",
+                violation_title="Expired Pollution Under Control (PUC) Certificate + Driving Uninsured Vehicle (No Valid Insurance)",
+                rule_section="Section 190(2) + Section 196 Motor Vehicles Act, 1988",
+                fine_amount=4000.0,
+                location="Indiranagar 100ft Road Signal, Bengaluru",
+                issued_at=now_utc - timedelta(days=1, hours=5),
+                due_date=today + timedelta(days=14),
+                payment_status="unpaid",
+                dispatch_status="sent_sms"
+            ),
+        ]
+        db_session.add_all(pending_challans)
+        print("  + Added 2 pending (unpaid) challans for TN43J0158 (Total: INR 5,000)")
+
     db_session.commit()
     print(f"[{session_name}] Demonstration vehicles successfully seeded!")
 
